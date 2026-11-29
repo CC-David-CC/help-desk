@@ -9,18 +9,13 @@ import { openMenu, closePopover } from '../ui/popover.js';
 import { avatar } from '../ui/components.js';
 import { bind, label as keyLabel } from '../ui/shortcuts.js';
 import { applyTheme, savedTheme } from '../ui/theme.js';
-import { onRoute, go, current, confirmLeave } from '../ui/router.js';
+import { onRoute, go, current } from '../ui/router.js';
 import { app } from '../app.js';
-import { canSignOut, signOut } from '../client/puter.js';
-import { LOCAL } from '../client/api.js';
 import { showShortcuts } from './shortcuts-dialog.js';
 import { notifications } from './notifications.js';
 import { STATUS_LABEL } from '../shared/model.js';
-import { watchMailbox } from '../client/mailbox.js';
-import { toast } from '../ui/toast.js';
-import { forgetLocalData } from '../client/cache.js';
 
-export const REPO_URL = 'https://github.com/heyputer/everything';
+export const REPO_URL = 'https://github.com/CC-David-CC/help-desk';
 
 const VIEWS = {
   home: () => import('./home.js'),
@@ -32,7 +27,6 @@ const VIEWS = {
   org: () => import('./org.js'),
   kb: () => import('./kb.js'),
   reports: () => import('./reports.js'),
-  admin: () => import('./admin.js'),
   search: () => import('./search.js'),
 };
 
@@ -63,9 +57,6 @@ function resolve(route) {
       return { view: 'kb', nav: 'kb', sub: route.path.slice(1) };
     case 'reports':
       return { view: 'reports', nav: 'reports', sub: b || null };
-    case 'admin':
-      if (import.meta.env?.PROD) return {view:'home',nav:'home'};
-      return { view: 'admin', nav: 'admin', sub: b || null };
     case 'search':
       return { view: 'search', nav: null };
     default:
@@ -84,19 +75,17 @@ export function mountShell(root) {
     return a;
   };
 
-  const adminLink = navItem({ id: 'admin', label: 'Admin', icon: 'settings', href: '#/admin', key: 'g a' });
   const rail = h(
     'nav.rail', { 'aria-label': 'Main' },
     h('a.rail-logo', { href: '#/home', 'aria-label': 'Help Desk home' }, h('img', { src: './icon-192.png', alt: '', width: 28, height: 28 })),
     h('div.rail-items', NAV.map(navItem)),
     h('div.rail-bottom',
       h('a.rail-item.rail-github', { href: REPO_URL, target: '_blank', rel: 'noopener', 'aria-label': 'Source code on GitHub (opens in a new tab)', title: 'Source code on GitHub' }, icon('github', { size: 18 })),
-      adminLink,
     ),
   );
 
   /* Top bar */
-  const deskBtn = h('button.desk-switch', { disabled: import.meta.env?.PROD, type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => openDeskMenu(deskBtn) });
+  const deskBtn = h('div.desk-switch');
   const tabsEl = h('nav.tabs', { 'aria-label': 'Open tickets' });
   const addBtn = h('button.btn.btn-ghost.add-btn', { type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => openAddMenu(addBtn) }, icon('plus', { size: 16 }), h('span.add-label', 'Add'));
   const searchBtn = h('button.search-btn', { type: 'button', onclick: () => go('/search'), 'aria-label': 'Search (press /)' }, icon('search', { size: 16 }), h('span.search-label', 'Search'), h('kbd', '/'));
@@ -121,9 +110,7 @@ export function mountShell(root) {
   function paintDesk() {
     clear(deskBtn);
     const meta = app.replica?.meta;
-    deskBtn.append(h('span.desk-name.ellipsis', meta?.name || 'Help desk'), icon('chevron-down', { size: 14 }));
-    deskBtn.setAttribute('aria-label', `Help desk: ${meta?.name || ''}. Switch help desk`);
-    adminLink.hidden = import.meta.env?.PROD || !app.isAdmin;
+    deskBtn.append(h('span.desk-name.ellipsis', meta?.name || 'Help desk'));
     clear(profileBtn);
     const me = app.me;
     profileBtn.append(avatar(me?.name || app.user?.username || '?', { username: '' }));
@@ -186,24 +173,6 @@ export function mountShell(root) {
   }
 
   /* Menus */
-  function openDeskMenu(anchor) {
-    if (import.meta.env?.PROD) return;
-    const items = [{ heading: 'Help desks' }];
-    for (const d of app.desks()) {
-      const ref = `${d.server}/${d.desk}`;
-      items.push({
-        label: d.name || 'Help desk', desc: d.server === LOCAL ? 'On this account only' : d.role === 'owner' ? 'Owner' : d.role === 'admin' ? 'Administrator' : 'Agent',
-        checked: ref === app.ref,
-        run: async () => {
-          if (ref !== app.ref && await confirmLeave()) app.emit('switch', { server: d.server, desk: d.desk });
-        },
-      });
-    }
-    items.push({ separator: true }, { label: 'Create a help desk', icon: 'plus', run: async () => { if (await confirmLeave()) app.emit('create'); } });
-    if (app.helpCenterUrl()) items.push({ label: 'Open help center', icon: 'external-link', run: () => window.open(app.helpCenterUrl(), '_blank', 'noopener') });
-    openMenu(anchor, items, { label: 'Help desks' });
-  }
-
   function openAddMenu(anchor) {
     openMenu(anchor, [
       { label: 'Ticket', icon: 'inbox', shortcut: 'C', run: () => go('/tickets/new') },
@@ -218,7 +187,6 @@ export function mountShell(root) {
     const theme = savedTheme();
     const items = [
       { heading: `${me?.name || ''}${me?.role ? ` · ${me.role === 'owner' ? 'Owner' : me.role === 'admin' ? 'Administrator' : 'Agent'}` : ''}` },
-      { label: 'Edit your profile', icon: 'user', run: () => import('./profile.js').then((m) => m.profileDialog()) },
       { separator: true },
       { heading: 'Appearance' },
       { label: 'System', icon: 'monitor', checked: theme === 'system', run: () => applyTheme('system') },
@@ -228,22 +196,7 @@ export function mountShell(root) {
       { label: 'Keyboard shortcuts', icon: 'keyboard', shortcut: '?', run: showShortcuts },
       { label: 'Source code on GitHub', icon: 'github', run: () => window.open(REPO_URL, '_blank', 'noopener') },
     ];
-    if (canSignOut()) {
-      items.push({ separator: true }, {
-        label: 'Sign out', icon: 'log-out',
-        run: async () => {
-          if (!await confirmLeave()) return;
-          // Nothing of the desk stays behind in this browser for the next
-          // person to use it.
-          app.replica?.close({ save: false });
-          await forgetLocalData();
-          await signOut();
-          location.hash = '';
-          location.reload();
-        },
-      });
-    }
-    return import.meta.env?.PROD ? items.filter(i => i.heading || ['System','Dark','Light'].includes(i.label)) : items;
+    return items;
   }
 
   function openProfileMenu(anchor) {
@@ -254,7 +207,6 @@ export function mountShell(root) {
     openMenu(anchor, [
       { label: 'Organizations', icon: 'building', run: () => go('/orgs') },
       { label: 'Reports', icon: 'chart-column', run: () => go('/reports') },
-      !import.meta.env?.PROD && app.isAdmin ? { label: 'Admin', icon: 'settings', run: () => go('/admin') } : null,
       { label: 'Search', icon: 'search', run: () => go('/search') },
       { separator: true },
       ...profileItems().slice(1),
@@ -333,21 +285,11 @@ export function mountShell(root) {
     announce(`Ticket tab ${next.id}`);
   }
 
-  const stopMailbox = watchMailbox(app, {
-    onImported: (s) => {
-      const parts = [];
-      if (s.created) parts.push(`${s.created} new request${s.created === 1 ? '' : 's'}`);
-      if (s.appended) parts.push(`${s.appended} repl${s.appended === 1 ? 'y' : 'ies'}`);
-      toast(`From email: ${parts.join(' and ')}.`, { kind: 'info' });
-    },
-  });
-
   paintDesk();
   paintStatus();
   route(current());
 
   return () => {
-    stopMailbox();
     offRoute();
     // A route still loading its screen must not mount it into this shell
     // once it is gone (switching desks starts one just before this runs).

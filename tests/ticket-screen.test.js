@@ -1,3 +1,4 @@
+import { setTestWorkspace } from './helpers.js';
 /**
  * The ticket screen in jsdom: drafts, field edits, shortcuts and submits,
  * over the real app, backend and replica on the dev mock of the Puter SDK.
@@ -35,11 +36,11 @@ function typeInto(el, text) {
 
 beforeAll(async () => {
   localStorage.clear();
-  await import('../dev/mock-puter.js');
+  setTestWorkspace();
   ({ app } = await import('../src/app.js'));
   const { mountShell } = await import('../src/views/shell.js');
   const { installShortcuts } = await import('../src/ui/shortcuts.js');
-  const { currentUser } = await import('../src/client/puter.js');
+  const { currentUser } = await import('../src/client/workspace.js');
   installShortcuts();
   document.body.append(root);
   app.user = await currentUser();
@@ -47,7 +48,7 @@ beforeAll(async () => {
   const desk = await app.createDesk({ name: 'Screen Desk', agentName: 'Olivia Owner' });
   await app.openDesk('local', desk);
   for (const [subject, email] of [['Alpha', 'a@example.com'], ['Bravo', 'b@example.com'], ['Charlie', 'c@example.com']]) {
-    const res = await app.api.post('/tickets', { subject, requester: { email, name: email[0] }, comment: { html: `<p>${subject}</p>`, public: true } });
+    const res = await app.api.post('/tickets', { subject, requester: { email, name: email[0] }, comment: { html: `<p>${subject}</p>`, public: false } });
     app.replica.upsert('t', res.ticket);
     app.replica.upsert('u', res.requester);
     tickets.push(res.ticket);
@@ -169,30 +170,6 @@ describe('ticket screen', () => {
     notes.blur();
     await tick(10);
     expect(root.querySelector('.t-context').textContent).toContain('Ann Renamed');
-  });
-
-  it('only updates the presence line when who is viewing changes', async () => {
-    const api = app.api;
-    const realPost = api.post;
-    const members = app.replica.members;
-    Object.defineProperty(api, 'isLocal', { value: false, configurable: true });
-    app.replica.members = { ...members, other: { name: 'Ben', role: 'agent' } };
-    const viewers = [{ name: 'Ben', typing: false }];
-    api.post = async (path, body) => (path.endsWith('/presence') ? { viewers } : realPost.call(api, path, body));
-    try {
-      await go(`#/tickets/${tickets[2].id}`);
-      const line = await until(() => root.querySelector('.t-presence span.presence') && root.querySelector('.t-presence'));
-      const shown = line.firstChild;
-      const editor = root.querySelector('.editor-content');
-      editor.dispatchEvent(new Event('input', { bubbles: true }));
-      await tick(20);
-      expect(line.firstChild).toBe(shown);
-      expect(line.textContent).toContain('Ben is also viewing');
-    } finally {
-      api.post = realPost;
-      delete api.isLocal;
-      app.replica.members = members;
-    }
   });
 
   it('appends new messages to the conversation instead of redrawing it', async () => {
@@ -362,35 +339,6 @@ describe('ticket screen', () => {
     }
   });
 
-  it('waits for the writing assistant before submitting', async () => {
-    const t = tickets[1];
-    const chat = window.puter.ai.chat;
-    let answer;
-    window.puter.ai.chat = () => new Promise((r) => { answer = r; });
-    try {
-      await go(`#/tickets/${t.id}`);
-      typeInto(await until(() => root.querySelector('.editor-content')), 'thx will fix');
-      root.querySelector('[aria-label="Writing assistant"]').click();
-      [...document.querySelectorAll('.menu-item')].find((b) => b.textContent.includes('Improve writing')).click();
-      await tick(10);
-      const submit = root.querySelector('.submit-main');
-      expect(submit.disabled).toBe(true);
-      const sent = app.updateTicket;
-      let calls = 0;
-      app.updateTicket = (...args) => { calls++; return sent.apply(app, args); };
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, ctrlKey: true, bubbles: true }));
-      await tick(10);
-      expect(calls).toBe(0);
-      delete app.updateTicket;
-      answer({ message: { content: 'Thanks, we will fix it.' } });
-      await until(() => !root.querySelector('.submit-main').disabled);
-      expect(root.querySelector('.editor-content').textContent).toContain('Thanks, we will fix it.');
-    } finally {
-      window.puter.ai.chat = chat;
-      delete app.updateTicket;
-    }
-  });
-
   it('has no serious accessibility violations', async () => {
     await go(`#/tickets/${tickets[1].id}`);
     await until(() => root.querySelector('.t-events .ev-comment'));
@@ -412,7 +360,11 @@ describe('shortcuts', () => {
     key(document.activeElement, 'c');
     await tick(30);
     expect(location.hash).toBe(`#/tickets/${t.id}`);
-    expect(document.activeElement.textContent).toMatch(/^Copy/);
+    key(document.activeElement, 'Escape');
+    more.click();
+    await until(() => document.querySelector('.popover.menu'));
+    key(document.activeElement, 'p');
+    expect(document.activeElement.textContent).toMatch(/^Print/);
     key(document.activeElement, 'Escape');
   });
 
@@ -477,45 +429,7 @@ describe('ticket table', () => {
   });
 });
 
-describe('another help desk', () => {
-  it('keeps each desk\'s reply drafts to itself', async () => {
-    const t = tickets[0];
-    await go(`#/tickets/${t.id}`);
-    typeInto(await until(() => root.querySelector('.editor-content')), 'Refund approved for Alpha');
-    await go('#/home');
-    const [server, first] = app.ref.split('/');
-    const other = await app.createDesk({ name: 'Other Desk', agentName: 'Olivia Owner' });
-    await app.openDesk('local', other);
-    await app.api.post('/tickets', { subject: 'Other ticket', requester: { email: 'z@example.com', name: 'Zed' }, comment: { html: '<p>Hi</p>', public: true } });
-    expect(app.drafts.get(String(t.id))).toBeUndefined();
-    expect(app.lastListRoute).toBe('#/views/sys-mine');
-    await app.openDesk(server, first);
-    expect(app.drafts.get(String(t.id))?.html).toContain('Refund approved for Alpha');
-  });
-});
-
 describe('leaving the workspace', () => {
-  it('asks before switching desks with unsaved changes', async () => {
-    const { guardLeave } = await import('../src/ui/router.js');
-    const unguard = guardLeave(() => true);
-    const switches = [];
-    const onSwitch = (e) => switches.push(e.detail);
-    app.addEventListener('switch', onSwitch);
-    try {
-      root.querySelector('.desk-switch').click();
-      [...document.querySelectorAll('.menu-item')].find((b) => b.textContent.includes('Other Desk')).click();
-      await until(() => document.querySelector('dialog[open]'));
-      expect(document.querySelector('dialog[open]').textContent).toContain('Discard your changes?');
-      [...document.querySelectorAll('dialog[open] .btn')].find((b) => b.textContent === 'Keep editing').click();
-      await tick(30);
-      expect(switches).toEqual([]);
-    } finally {
-      unguard();
-      app.removeEventListener('switch', onSwitch);
-    }
-  });
-
-
   it('does not mount a screen that was still loading', async () => {
     const main = root.querySelector('main');
     location.hash = '#/reports';

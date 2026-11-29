@@ -119,7 +119,7 @@ export function mount(main, { id }) {
         h('div.profile-name',
           h('h1', u.name, u.suspended ? h('span.badge.badge-danger', 'Suspended') : null),
           h('div.profile-sub',
-            u.email ? h('a', { href: `mailto:${u.email}` }, icon('mail', { size: 14 }), u.email) : null,
+            u.email ? h('span', icon('mail', { size: 14 }), u.email) : null,
             org ? h('a', { href: `#/orgs/${org.id}` }, icon('building', { size: 14 }), org.name) : null,
             u.tz ? h('span', icon('clock', { size: 14 }), `${localTimeIn(u.tz)} local time`) : null)),
         h('div.profile-actions',

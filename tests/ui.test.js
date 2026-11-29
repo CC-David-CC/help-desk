@@ -1,3 +1,4 @@
+import { setTestWorkspace } from './helpers.js';
 /**
  * End-to-end style tests of the agent workspace in jsdom: the real app,
  * backend and replica over the dev mock of the Puter SDK.
@@ -30,10 +31,10 @@ async function go(hash) {
 
 beforeAll(async () => {
   localStorage.clear();
-  await import('../dev/mock-puter.js');
+  setTestWorkspace();
   ({ app } = await import('../src/app.js'));
   ({ mountShell } = await import('../src/views/shell.js'));
-  const { currentUser } = await import('../src/client/puter.js');
+  const { currentUser } = await import('../src/client/workspace.js');
   document.body.append(root);
   app.user = await currentUser();
   await app.loadDoc();
@@ -41,7 +42,7 @@ beforeAll(async () => {
   await app.openDesk('local', desk);
   // A couple of tickets to work with.
   for (const [subject, email] of [['Printer on fire', 'ann@example.com'], ['Refund please', 'bob@example.com']]) {
-    const res = await app.api.post('/tickets', { subject, requester: { email, name: email.split('@')[0] }, comment: { html: `<p>${subject}</p>`, public: true } });
+    const res = await app.api.post('/tickets', { subject, requester: { email, name: email.split('@')[0] }, comment: { html: `<p>${subject}</p>`, public: false } });
     app.replica.upsert('t', res.ticket);
     app.replica.upsert('u', res.requester);
   }
@@ -62,7 +63,7 @@ describe('agent workspace', () => {
     const labels = [...root.querySelectorAll('.rail-item')].map((a) => a.getAttribute('aria-label'));
     expect(labels).toContain('Views');
     expect(labels).toContain('Source code on GitHub (opens in a new tab)');
-    expect(root.querySelector('.rail-github').getAttribute('href')).toBe('https://github.com/heyputer/everything');
+    expect(root.querySelector('.rail-github').getAttribute('href')).toBe('https://github.com/CC-David-CC/help-desk');
   });
 
   it('lists tickets in a view with counts', async () => {
@@ -88,22 +89,26 @@ describe('agent workspace', () => {
     await until(() => app.replica.tickets.get(t.id).status === 'pending');
     const full = await app.api.get(`/tickets/${t.id}`);
     const reply = full.events.find((e) => e.kind === 'comment' && e.html.includes('unplug'));
-    expect(reply.public).toBe(true);
+    expect(reply.public).toBe(false);
+  });
+
+  it('rejects sending a public reply through the local ticket client', async () => {
+    const ticket = [...app.replica.tickets.values()][0];
+    await expect(app.api.post(`/tickets/${ticket.id}`, {
+      comment: { public: true, html: '<p>Public reply</p>' },
+    })).rejects.toMatchObject({ status: 403 });
   });
 
   it('records internal notes as private', async () => {
     const t = [...app.replica.tickets.values()].find((x) => x.subject === 'Refund please');
     await go(`#/tickets/${t.id}`);
     await until(() => root.querySelector('.ev-comment'));
-    root.querySelector('.mode-btn').click();
-    const note = await until(() => [...document.querySelectorAll('.menu-item')].find((b) => b.textContent.includes('Internal note')));
-    note.click();
     expect(root.querySelector('.t-composer').classList.contains('internal')).toBe(true);
     const editor = root.querySelector('.editor-content');
     editor.innerHTML = '<p>Checking with finance</p>';
     editor.dispatchEvent(new Event('input'));
     root.querySelector('.submit-main').click();
-    await until(() => root.querySelector('.ev-internal'));
+    await until(() => [...root.querySelectorAll('.ev-internal')].some(node => node.textContent.includes('Checking with finance')));
     const full = await app.api.get(`/tickets/${t.id}`);
     expect(full.events.find((e) => e.html?.includes('finance')).public).toBe(false);
   });

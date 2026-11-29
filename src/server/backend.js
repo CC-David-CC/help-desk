@@ -43,7 +43,7 @@ export function createBackend(options) {
 
   async function identity(req) {
     const who = await req.who?.();
-    if (!who || !who.uuid) fail(401, 'unauthorized', 'Sign in with Puter to continue');
+    if (!who || !who.uuid) fail(401, 'unauthorized', 'A WebOS project session is required');
     return who;
   }
 

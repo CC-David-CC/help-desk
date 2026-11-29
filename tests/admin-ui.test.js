@@ -53,10 +53,10 @@ describe('admin shell', () => {
     const { mount } = await import('../src/views/admin.js');
     const main = document.createElement('main');
     document.body.append(main);
-    mount(main, { sub: 'groups', route: { path: ['admin', 'groups'] } });
+    mount(main, { sub: 'general', route: { path: ['admin', 'general'] } });
     const links = [...main.querySelectorAll('.admin-nav .side-link')].map((a) => a.textContent);
-    expect(links).toEqual(['General', 'Team', 'Groups', 'Help center', 'Email', 'Macros', 'Views', 'Triggers', 'Ticket fields', 'Service levels', 'Data']);
-    expect(main.querySelector('[aria-current="page"]').textContent).toBe('Groups');
+    expect(links).toEqual(['General', 'Macros', 'Views', 'Triggers', 'Ticket fields', 'Service levels', 'Data']);
+    expect(main.querySelector('[aria-current="page"]').textContent).toBe('General');
   });
 });
 
@@ -77,23 +77,10 @@ describe('admin sections', () => {
   });
 
   it('saves only what was edited here over another administrator\'s changes', async () => {
-    const { renderHelpCenter, renderGeneral } = await import('../src/views/admin-settings.js');
+    const { renderGeneral } = await import('../src/views/admin-settings.js');
     const saved = [];
     app.saveMeta = async (patch) => { saved.push(patch); return app.replica.meta; };
     try {
-      const el = document.createElement('div');
-      document.body.append(el);
-      renderHelpCenter(el);
-      const intro = el.querySelector('textarea');
-      intro.value = 'Welcome!';
-      intro.dispatchEvent(new Event('input', { bubbles: true }));
-      // Meanwhile another administrator turns the help center off and on sign-in.
-      app.replica.setMeta({ ...app.replica.meta, portal: { ...app.replica.meta.portal, enabled: false, signInRequired: true } });
-      el.querySelector('form').requestSubmit();
-      await new Promise((r) => setTimeout(r, 0));
-      expect(saved[0].portal).toMatchObject({ enabled: false, signInRequired: true, intro: 'Welcome!' });
-
-      el.remove();
       const gen = document.createElement('div');
       document.body.append(gen);
       renderGeneral(gen);
@@ -103,54 +90,10 @@ describe('admin sections', () => {
       app.replica.setMeta({ ...app.replica.meta, name: 'Acme Care' });
       gen.querySelector('form').requestSubmit();
       await new Promise((r) => setTimeout(r, 0));
-      expect(saved[1]).toEqual({ autoCloseDays: 7 });
+      expect(saved[0]).toEqual({ autoCloseDays: 7 });
     } finally {
       delete app.saveMeta;
     }
-  });
-
-  it('Team explains team access while the desk runs locally', async () => {
-    const { renderTeam } = await import('../src/views/admin-team.js');
-    const el = document.createElement('div');
-    document.body.append(el);
-    renderTeam(el);
-    expect(el.textContent).toContain('This help desk runs only in your account');
-    expect(el.querySelector('.admin-head-actions .btn-primary').disabled).toBe(true);
-    const rows = el.querySelectorAll('.members-table tbody tr');
-    expect(rows).toHaveLength(2);
-    expect(rows[0].textContent).toContain('Owner');
-    await noAxeViolations(el);
-  });
-
-  it('Groups shows member and ticket counts', async () => {
-    const { renderGroups } = await import('../src/views/admin-team.js');
-    const el = document.createElement('div');
-    document.body.append(el);
-    renderGroups(el);
-    const card = el.querySelector('.group-card');
-    expect(card.textContent).toContain('Support');
-    expect(card.textContent).toContain('1 agent');
-    expect(card.textContent).toContain('1 open ticket');
-    await noAxeViolations(el);
-  });
-
-  it('Help center points local desks to Team', async () => {
-    const { renderHelpCenter } = await import('../src/views/admin-settings.js');
-    const el = document.createElement('div');
-    document.body.append(el);
-    renderHelpCenter(el);
-    expect(el.textContent).toContain('Turn on team access to publish your help center');
-    await noAxeViolations(el);
-  });
-
-  it('Email lists the triggers that send mail', async () => {
-    const { renderEmail } = await import('../src/views/admin-settings.js');
-    const el = document.createElement('div');
-    document.body.append(el);
-    renderEmail(el);
-    expect(el.querySelector('.trigger-list').textContent).toContain('Email the requester');
-    expect(el.textContent).toContain('Receive requests by email');
-    await noAxeViolations(el);
   });
 
   it('Data offers exports to everyone and deletion only to the owner', async () => {

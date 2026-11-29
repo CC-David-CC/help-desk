@@ -1,11 +1,4 @@
-/**
- * Talking to a help desk's backend. A desk is reached either through the
- * owner's Puter worker (`server` is the worker name) with the user's session
- * attached by puter.workers.exec(), or, before the owner has turned on team
- * access, by running the same backend code right here in the browser over
- * the owner's own key-value store (`server` is 'local').
- */
-import { sdk, currentUser } from './puter.js';
+import { currentUser } from './workspace.js';
 
 export class ApiError extends Error {
   constructor(status, body) {
@@ -28,19 +21,15 @@ export function accessRevoked(e) {
 
 export const LOCAL = 'local';
 
-export function serverUrl(server) {
-  return `https://${server}.puter.work`;
-}
-
 let localBackend = null;
 /** The backend code is only needed in local mode, so it loads on demand. */
 async function local() {
   if (!localBackend) {
     const { createBackend } = await import('../server/backend.js');
-    const p = import.meta.env?.PROD ? window.deskWorkspace : sdk();
+    const project = window.deskWorkspace;
     localBackend = createBackend({
-      kv: p.kv,
-      fs: p.fs,
+      kv: project.kv,
+      fs: project.fs,
       email: null,
       ownerUuid: async () => (await currentUser()).uuid,
       log: (e) => console.error(e),
@@ -73,55 +62,22 @@ async function callLocal(method, path, { body = null, raw = null, headers = {} }
   return res.body;
 }
 
-async function parse(res) {
-  const type = res.headers.get('content-type') || '';
-  const body = type.includes('application/json') ? await res.json().catch(() => null) : null;
-  if (!res.ok) throw new ApiError(res.status, body || { message: res.status === 404 ? 'This help desk server could not be found' : `Request failed (${res.status})` });
-  return body;
-}
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-/** One request to a desk server. Retries reads on network errors. */
-export async function request(server, method, path, { body = null, raw = null, headers = {}, signal, asResponse = false, retries = method === 'GET' ? 2 : 0 } = {}) {
-  if (import.meta.env?.PROD) {
-    const project = window.deskWorkspace;
-    const route = path.split('?')[0];
-    const create = !project.desk && route === '/api/desks' && method === 'POST';
-    const prefix = '/api/d/' + project.desk + '/';
-    if (server !== LOCAL || !create && (!route.startsWith(prefix) || !/^(bootstrap|sync|records|tickets|tickets-bulk|files|users|users-import|orgs|articles|export)(?:\/|$)/.test(route.slice(prefix.length))) || body?.comment?.public || body?.public) {
-      throw new ApiError(403,{message:'Only local desk editing is available.'});
-    }
-    const result = await callLocal(method,path,{body,raw,headers});
-    if (method !== 'GET' && !route.endsWith('/presence')) project.change?.();
-    return result;
+/** Dispatch one browser-local request, within the currently open project. */
+export async function request(server, method, path, { body = null, raw = null, headers = {} } = {}) {
+  const project = window.deskWorkspace;
+  const route = path.split('?')[0];
+  const create = !project.desk && route === '/api/desks' && method === 'POST';
+  const prefix = '/api/d/' + project.desk + '/';
+  const operation = route.slice(prefix.length);
+  const available = route.startsWith(prefix) && !route.endsWith('/presence')
+    && /^(bootstrap|sync|records|tickets|tickets-bulk|files|users|users-import|orgs|articles|export|cfg\/fields)(?:\/|$)/.test(operation);
+  if (server !== LOCAL || (!create && !available) || body?.comment?.public || body?.public) {
+    throw new ApiError(403, { message: 'Only local desk editing is available.' });
   }
-  if (server === LOCAL) {
-    const out = await callLocal(method, path, { body, raw, headers });
-    return out;
-  }
-  const init = { method, headers: { ...headers }, signal };
-  if (raw) init.body = raw;
-  else if (body !== null) {
-    init.headers['Content-Type'] = 'application/json';
-    init.body = JSON.stringify(body);
-  }
-  let attempt = 0;
-  for (;;) {
-    try {
-      const res = await sdk().workers.exec(`${serverUrl(server)}${path}`, init);
-      if (asResponse && res.ok) return res;
-      if (res.status >= 500 && attempt < retries) throw Object.assign(new Error('server'), { retry: true });
-      return await parse(res);
-    } catch (e) {
-      if (e instanceof ApiError || e?.name === 'AbortError' || attempt >= retries) {
-        if (e instanceof ApiError || e?.name === 'AbortError') throw e;
-        throw new ApiError(0, { error: 'offline', message: 'Could not reach the help desk server. Check your connection.' });
-      }
-      attempt++;
-      await sleep(400 * 2 ** attempt);
-    }
-  }
+  const result = await callLocal(method, path, { body, raw, headers });
+  if (create) project.desk = result.desk;
+  if (method !== 'GET') project.change?.();
+  return result;
 }
 
 /** A client bound to one desk. */
@@ -158,7 +114,4 @@ export class DeskApi {
 /** Calls that are not bound to a desk. */
 export const serverApi = {
   createDesk: (server, body) => request(server, 'POST', '/api/desks', { body }),
-  join: (server, desk, body) => request(server, 'POST', `/api/join/${desk}`, { body }),
-  invite: (server, desk, code) => request(server, 'GET', `/api/invite/${desk}/${encodeURIComponent(code)}`, { retries: 1 }),
-  health: (server) => request(server, 'GET', '/health', { retries: 0 }),
 };

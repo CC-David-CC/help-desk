@@ -16,17 +16,16 @@ import { toast, toastError } from '../ui/toast.js';
 import { relTime, fullDate, fileSize, localTimeIn, shortDate, localDay } from '../ui/format.js';
 import { go } from '../ui/router.js';
 import { bind } from '../ui/shortcuts.js';
-import { STATUS_LABEL, PRIORITY_LABEL, TYPE_LABEL, CHANNEL_LABEL, isUnsolved, normEmail, LIMITS } from '../shared/model.js';
+import { STATUS_LABEL, PRIORITY_LABEL, TYPE_LABEL, CHANNEL_LABEL, isUnsolved, LIMITS } from '../shared/model.js';
 import { renderPlaceholders, slaStatus, shortDuration, SLA_METRIC_LABEL } from '../shared/rules.js';
 import { sanitizeHtml, escapeHtml, htmlToText } from '../shared/html.js';
-import { app, appBaseUrl } from '../app.js';
+import { app } from '../app.js';
 import { openBlob } from '../ui/files.js';
 import {
   statusOptions, priorityOptions, typeOptions, assigneeOptions, assigneeValue, splitAssignee, assigneeLabel,
   agentOptions, userOption, fieldValueLabel, myGroup,
 } from './options.js';
 import { playQueue } from './views.js';
-import { aiAssist, aiSummary } from './ai.js';
 
 const AFTER_KEY = 'help-desk:after-submit';
 const AFTER = { next: 'Next ticket in view', close: 'Close tab', stay: 'Stay on ticket' };
@@ -55,7 +54,6 @@ export function mount(main, { id }) {
   let events = [];
   let loaded = false;
   let patch = { ...(draft.patch || {}) };
-  let mode = import.meta.env?.PROD ? 'internal' : draft.mode || 'public';
   let attachments = [...(draft.attachments || [])];
   let macroUsed = draft.macro || null;
   let filter = 'all';
@@ -64,19 +62,16 @@ export function mount(main, { id }) {
   let destroyed = false;
   let newSubject = draft.subject || '';
   let newRequester = draft.requester || null;
-  let summary = null;
 
   const value = (f) => (f in patch ? patch[f] : ticket ? ticket[f] : f === 'status' ? 'new' : f === 'tags' || f === 'followers' || f === 'ccs' ? [] : f === 'fields' ? {} : null);
 
   /* ------------------------------------------------------------ frame */
   const props = h('aside.t-props', { 'aria-label': 'Ticket properties' });
   const head = h('header.t-head');
-  const presenceEl = h('div.t-presence', { role: 'status', 'aria-live': 'polite' });
   const banner = h('div.t-banner', { hidden: true, role: 'status' });
-  const summaryEl = h('div.t-summary', { hidden: true });
   const eventsEl = h('div.t-events', { role: 'log', 'aria-label': 'Conversation', tabindex: '0' });
-  const composer = h('div.t-composer');
-  const convo = h('section.t-convo', { 'aria-label': 'Conversation' }, head, presenceEl, banner, summaryEl, eventsEl, composer);
+  const composer = h('div.t-composer.internal');
+  const convo = h('section.t-convo', { 'aria-label': 'Conversation' }, head, banner, eventsEl, composer);
   const context = h('aside.t-context', { 'aria-label': 'Customer and knowledge' });
   const foot = h('footer.t-foot');
   const panes = h('div.t-panes', { role: 'tablist', 'aria-label': 'Ticket sections' });
@@ -85,71 +80,20 @@ export function mount(main, { id }) {
 
   /* ------------------------------------------------------- composer */
   const editor = createEditor({
-    label: isNew ? 'Description' : 'Reply',
-    placeholder: isNew ? 'Describe the request' : 'Write a public reply',
+    label: 'Internal note',
+    placeholder: isNew ? 'Describe the request' : 'Add an internal note',
     onChange: () => saveDraft(),
     onSubmit: () => submit(),
-    // While the writing assistant works, what would be sent is about to change.
-    onBusy: () => paintSubmit(),
-    // Mentions only make sense in internal notes, which only agents read.
-    mentions: () => (mode === 'internal' ? app.replica.agents().filter((a) => a.uuid !== me?.uuid).map((a) => ({ name: a.name, handle: a.username || '' })) : []),
     extraTools: [
       { sep: true },
       { icon: 'paperclip', label: 'Attach files', run: () => fileInput.click() },
       { icon: 'zap', label: 'Apply a macro', run: () => pickMacro(macroBtn) },
-      ...(!import.meta.env?.PROD ? [{ icon: 'sparkles', label: 'Writing assistant', run: () => openAiMenu() }] : []),
     ],
   });
   editor.onFiles = (files) => upload(files);
   const fileInput = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => { upload([...fileInput.files]); fileInput.value = ''; } });
   const attachList = h('ul.t-attachments', { 'aria-label': 'Attachments' });
-  const modeBtn = h('button.mode-btn', { disabled: import.meta.env?.PROD, type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => openModeMenu() });
-  const ccWrap = h('div.t-cc');
-  const composerHead = h('div.t-composer-head', modeBtn, ccWrap);
-
-  function paintMode() {
-    clear(modeBtn);
-    const internal = mode === 'internal';
-    modeBtn.append(icon(internal ? 'lock' : 'reply', { size: 15 }), internal ? 'Internal note' : 'Public reply', icon('chevron-down', { size: 14 }));
-    composer.classList.toggle('internal', internal);
-    editor.content.dataset.placeholder = internal ? 'Add an internal note. Only agents see it. Type @name to mention a teammate.' : isNew ? 'Describe the request' : 'Write a public reply';
-    editor.content.setAttribute('aria-label', internal ? 'Internal note' : isNew ? 'Description' : 'Public reply');
-    paintCc();
-    paintSubmit();
-  }
-
-  function setMode(m) {
-    mode = import.meta.env?.PROD ? 'internal' : m;
-    paintMode();
-    saveDraft();
-  }
-
-  function openModeMenu() {
-    if (import.meta.env?.PROD) return;
-    openMenu(modeBtn, [
-      { label: 'Public reply', icon: 'reply', checked: mode === 'public', desc: 'The requester and CCs get it by email', shortcut: 'R', run: () => { setMode('public'); editor.focus(); } },
-      { label: 'Internal note', icon: 'lock', checked: mode === 'internal', desc: 'Only agents can see it', shortcut: 'N', run: () => { setMode('internal'); editor.focus(); } },
-    ], { label: 'Reply type' });
-  }
-
-  function paintCc() {
-    clear(ccWrap);
-    if (mode !== 'public') return;
-    const requester = currentRequester();
-    ccWrap.append(h('span.t-to-label', 'To'), requester ? h('span.chip.static', avatar(requester.name, { size: 'sm' }), requester.name) : h('span.subtle', 'Choose a requester'));
-    const ccs = value('ccs') || [];
-    if (ccs.length || draft.showCc) {
-      ccWrap.append(h('span.t-to-label', 'CC'), tagsInput({
-        value: ccs,
-        label: 'CC email addresses',
-        normalize: (v) => normEmail(v),
-        suggestions: () => [...app.replica.users.values()].map((u) => u.email).filter(Boolean).slice(0, 200),
-        onChange: (v) => setField('ccs', v),
-      }));
-    } else {
-      ccWrap.append(h('button.link-btn.t-cc-btn', { type: 'button', onclick: () => { draft.showCc = true; paintCc(); ccWrap.querySelector('input')?.focus(); } }, 'CC'));
-    }
-  }
+  const composerHead = h('div.t-composer-head', h('span.mode-btn', icon('lock', { size: 15 }), 'Internal note'));
 
   function paintAttachments() {
     clear(attachList);
@@ -217,7 +161,7 @@ export function mount(main, { id }) {
     const s = targetStatus();
     clear(submitMain);
     submitMain.append(h('span', 'Submit as '), h('strong', STATUS_LABEL[s] || s));
-    submitMain.disabled = submitting || editor.isBusy() || attachments.some((a) => a.uploading) || (!isNew && ticket?.status === 'closed');
+    submitMain.disabled = submitting || attachments.some((a) => a.uploading) || (!isNew && ticket?.status === 'closed');
     submitMenu.disabled = submitMain.disabled;
     clear(afterBtn);
     afterBtn.append(AFTER[afterSubmit()], icon('chevron-down', { size: 14 }));
@@ -250,21 +194,15 @@ export function mount(main, { id }) {
 
   function commentPayload() {
     if (!hasComment()) return undefined;
-    let html = editor.getHtml();
-    if (mode === 'public' && me?.signature && !isNew) html += `<p></p>${me.signature}`;
     return {
-      html,
-      public: mode === 'public',
+      html: editor.getHtml(),
+      public: false,
       attachments: attachments.filter((a) => !a.uploading && a.id).map(({ id: fid, name, size, type }) => ({ id: fid, name, size, type })),
     };
   }
 
   async function submit(status) {
     if (submitting) return;
-    if (editor.isBusy()) {
-      toast('Wait for the writing assistant to finish.');
-      return;
-    }
     if (attachments.some((a) => a.uploading)) {
       toast('Wait for the attachments to finish uploading.');
       return;
@@ -384,7 +322,6 @@ export function mount(main, { id }) {
     saveDraft();
     paintAttachments();
     paintProps();
-    paintCc();
   }
 
   function clearComposer() {
@@ -395,7 +332,6 @@ export function mount(main, { id }) {
     app.drafts.delete(draftKey);
     paintAttachments();
     paintProps();
-    paintCc();
   }
 
   function afterSubmitted() {
@@ -431,7 +367,7 @@ export function mount(main, { id }) {
       return;
     }
     openPicker(anchor, {
-      options: macros.map((m) => ({ value: m.id, label: m.title, desc: m.comment ? (m.comment.public ? 'Reply' : 'Note') : '' })),
+      options: macros.map((m) => ({ value: m.id, label: m.title, desc: m.comment ? 'Note' : '' })),
       label: 'Apply macro',
       placeholder: 'Search macros',
       search: true,
@@ -468,37 +404,12 @@ export function mount(main, { id }) {
         desk: app.replica.meta,
         link: '',
       }, { escape: escapeHtml });
-      setMode(m.comment.public ? 'public' : 'internal');
       editor.insertHtml(html);
     }
     macroUsed = m.id;
     paintProps();
     saveDraft();
     toast(`Applied "${m.title}". Review and submit when ready.`);
-  }
-
-  /* --------------------------------------------------------- AI */
-  function conversationText() {
-    const requester = currentRequester();
-    return events
-      .filter((e) => e.kind === 'comment')
-      .map((e) => `${e.by?.type === 'agent' ? `Agent (${app.memberName(e.by.id) || e.by.name})` : `Customer (${requester?.name || 'customer'})`}${e.public ? '' : ' [internal note]'}: ${htmlToText(e.html)}`)
-      .join('\n\n')
-      .slice(-12000);
-  }
-
-  function openAiMenu() {
-    if (import.meta.env?.PROD) return;
-    aiAssist({
-      anchor: composer.querySelector('[aria-label="Writing assistant"]') || composer,
-      editor,
-      subject: ticket?.subject || newSubject,
-      conversation: conversationText,
-      requester: currentRequester(),
-      agent: me,
-      articles: [...app.replica.articles.values()].filter((a) => a.status === 'published'),
-      internal: mode === 'internal',
-    });
   }
 
   /* ------------------------------------------------------ properties */
@@ -544,12 +455,10 @@ export function mount(main, { id }) {
           newRequester = v;
           saveDraft();
           paintProps();
-          paintCc();
           paintContext();
           paintSubmit();
         } else setField('requester', v);
         paintContext();
-        paintCc();
       },
     });
   }
@@ -757,9 +666,8 @@ export function mount(main, { id }) {
       { label: 'Internal notes', checked: filter === 'internal', run: () => setFilter('internal') },
       { label: 'Changes only', checked: filter === 'events', run: () => setFilter('events') },
     ], { align: 'end' }) }, icon('list-filter', { size: 18 }));
-    const aiBtn = h('button.icon-btn', { type: 'button', 'aria-label': 'Summarize the conversation', title: 'Summarize the conversation', onclick: () => summarize() }, icon('sparkles', { size: 18 }));
     const moreBtn = h('button.icon-btn', { type: 'button', 'aria-label': 'More ticket actions', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => openMoreMenu(moreBtn) }, icon('ellipsis-vertical', { size: 18 }));
-    head.append(h('div.t-title-row', headStatus, title, h('div.t-head-actions', aiBtn, filterBtn, moreBtn)), metaLine);
+    head.append(h('div.t-title-row', headStatus, title, h('div.t-head-actions', filterBtn, moreBtn)), metaLine);
   }
 
   async function editSubject() {
@@ -780,7 +688,6 @@ export function mount(main, { id }) {
   function openMoreMenu(anchor) {
     const items = [
       { label: 'Merge into another ticket', icon: 'git-merge', disabled: ticket.status === 'closed', run: mergeDialog },
-      { label: 'Copy link', icon: 'copy', run: () => { navigator.clipboard?.writeText(`${appBaseUrl()}#/tickets/${ticketId}`); toast('Link copied.'); } },
       { label: 'Print', icon: 'printer', run: () => window.print() },
     ];
     const portal = app.helpCenterUrl();
@@ -829,11 +736,10 @@ export function mount(main, { id }) {
         pickBtn.querySelector('.value').textContent = o.label;
       },
     }) }, h('span.value', h('span.placeholder', 'Choose a ticket')), icon('chevron-down', { size: 16 }));
-    const pub = h('input', { type: 'checkbox', checked: true });
     openDialog({
       title: `Merge ticket #${ticketId}`,
       description: 'This ticket will be closed and its tags moved to the ticket you choose. Both get a comment explaining the merge.',
-      body: h('div.stack', field('Merge into', pickBtn), h('label.checkbox', pub, 'Let the requesters see the merge comments')),
+      body: h('div.stack', field('Merge into', pickBtn)),
       actions: [
         { label: 'Cancel' },
         {
@@ -844,7 +750,7 @@ export function mount(main, { id }) {
               return false;
             }
             try {
-              const res = await app.api.post(`/tickets/${ticketId}/merge`, { into: target, public: pub.checked });
+              const res = await app.api.post(`/tickets/${ticketId}/merge`, { into: target, public: false });
               app.replica.upsert('t', res.ticket);
               toast(`Merged into #${target}.`, { kind: 'success' });
               app.closeTab(String(ticketId));
@@ -858,23 +764,6 @@ export function mount(main, { id }) {
         },
       ],
     });
-  }
-
-  async function summarize() {
-    if (import.meta.env?.PROD) return;
-    if (!events.length) return;
-    summaryEl.hidden = false;
-    clear(summaryEl);
-    summaryEl.append(h('div.t-summary-head', icon('sparkles', { size: 15 }), h('strong', 'Summary'), h('span.spacer'), h('button.icon-btn.sm', { type: 'button', 'aria-label': 'Close summary', onclick: () => { summaryEl.hidden = true; } }, icon('x', { size: 14 }))), h('div.t-summary-body', spinner('Summarizing')));
-    try {
-      summary = await aiSummary({ subject: ticket.subject, conversation: conversationText() });
-      const body = summaryEl.querySelector('.t-summary-body');
-      clear(body);
-      body.append(h('p', summary));
-      announce('Summary ready');
-    } catch (e) {
-      summaryEl.querySelector('.t-summary-body').replaceChildren(h('p.muted', e?.message || 'The summary could not be created.'));
-    }
   }
 
   /* --------------------------------------------------------- events */
@@ -931,7 +820,7 @@ export function mount(main, { id }) {
     return h('span.chg', h('span.chg-field', label), ' ', h('span.chg-from', fmt(c.field, c.from)), icon('chevron-right', { size: 12 }), h('span.chg-to', fmt(c.field, c.to)));
   };
 
-  /** Profile pictures for agents (Puter users); customers get initials. */
+  /** Initials for the author of each note. */
   function agentUsername(uuid) {
     if (uuid && uuid === me?.uuid) return '';
     const m = app.replica.members[uuid];
@@ -1022,7 +911,6 @@ export function mount(main, { id }) {
     painted = null;
     clear(eventsEl);
     if (isNew) {
-      if (!import.meta.env?.PROD) eventsEl.append(h('div.t-new-hint', icon('info', { size: 15 }), h('p', 'Choose the requester, add a subject and describe the request. Use ', h('strong', 'Public reply'), ' to send the requester a message, or ', h('strong', 'Internal note'), ' to only record it.')));
       return;
     }
     if (!loaded) {
@@ -1106,7 +994,7 @@ export function mount(main, { id }) {
       h('div.ctx-card',
         h('div.ctx-person', avatar(u.name, { size: 'lg' }), h('div.grow', h('a.ctx-name', { href: `#/customers/${u.id}` }, u.name), org ? h('a.ctx-org', { href: `#/orgs/${org.id}` }, org.name) : null)),
         h('dl.ctx-dl',
-          h('dt', 'Email'), h('dd', u.email ? h('a', { href: `mailto:${u.email}` }, u.email) : h('span.subtle', '-')),
+          h('dt', 'Email'), h('dd', u.email ? h('span', u.email) : h('span.subtle', '-')),
           u.phone ? [h('dt', 'Phone'), h('dd', h('a', { href: `tel:${u.phone}` }, u.phone))] : null,
           local ? [h('dt', 'Local time'), h('dd', local)] : null,
           u.locale ? [h('dt', 'Language'), h('dd', u.locale)] : null,
@@ -1179,35 +1067,6 @@ export function mount(main, { id }) {
     body.append(h('div.ctx-section', h('h3', 'Ticket details'), h('dl.ctx-dl', rows.map(([k, v]) => [h('dt', k), h('dd', v)]))));
   }
 
-  /* ------------------------------------------------------- presence */
-  let presenceTimer = null;
-  let typingUntil = 0;
-  async function heartbeat(leave = false) {
-    if (isNew || app.api.isLocal || Object.keys(app.replica.members).length < 2) return;
-    try {
-      const res = await app.api.post(`/tickets/${ticketId}/presence`, { typing: Date.now() < typingUntil, leave });
-      if (destroyed || leave) return;
-      const viewers = res.viewers || [];
-      // The line is a live region: only touch it when it changes, or the
-      // same "is also viewing" is announced again every heartbeat.
-      const said = JSON.stringify(viewers.map((v) => [v.name, !!v.typing]));
-      if (said === presenceEl.dataset.said) return;
-      presenceEl.dataset.said = said;
-      clear(presenceEl);
-      if (viewers.length) {
-        presenceEl.append(h('span.presence', viewers.map((v) => avatar(v.name, { size: 'sm', agent: true, title: v.name })),
-          h('span', viewers.map((v) => `${v.name}${v.typing ? ' is typing' : ''}`).join(', '), viewers.some((v) => v.typing) ? '' : viewers.length === 1 ? ' is also viewing' : ' are also viewing')));
-      }
-    } catch {
-      /* best effort */
-    }
-  }
-  editor.content.addEventListener('input', () => {
-    const was = Date.now() < typingUntil;
-    typingUntil = Date.now() + 8000;
-    if (!was) heartbeat();
-  });
-
   /* ----------------------------------------------------------- panes */
   // On phones one section shows at a time, chosen with these tabs.
   convo.id ||= uid('pane');
@@ -1256,7 +1115,6 @@ export function mount(main, { id }) {
   const onChange = (e) => {
     const { kinds, ids } = e.detail || {};
     if (isNew) {
-      if (kinds?.has('u')) paintCc();
       return;
     }
     if (ids && !ids.t?.has(ticketId)) {
@@ -1296,14 +1154,13 @@ export function mount(main, { id }) {
       app.drafts.delete(draftKey);
       return;
     }
-    app.drafts.set(draftKey, { html, patch, mode, attachments: attachments.filter((a) => !a.uploading), macro: macroUsed, subject: newSubject, requester: newRequester, showCc: draft.showCc });
+    app.drafts.set(draftKey, { html, patch, attachments: attachments.filter((a) => !a.uploading), macro: macroUsed, subject: newSubject, requester: newRequester });
     paintSubmit();
   }
 
   /* ------------------------------------------------------- shortcuts */
   const unbind = bind('ticket', {
-    r: () => { setMode('public'); editor.focus(); },
-    n: () => { setMode('internal'); editor.focus(); },
+    n: () => editor.focus(),
     m: () => pickMacro(macroBtn),
     a: () => { if (!isNew) { setField('group', value('group') || myGroup(), { quiet: true }); setField('assignee', me.uuid); announce('Assigned to you. Submit to save.'); } },
     'mod+enter': () => submit(),
@@ -1330,7 +1187,6 @@ export function mount(main, { id }) {
     paintContext();
   }
   paintPanes();
-  paintMode();
   paintAttachments();
   paintEvents();
   paintSubmit();
@@ -1345,8 +1201,6 @@ export function mount(main, { id }) {
         document.title = `#${ticketId} ${ticket.subject} - Help Desk`;
       }
     });
-    heartbeat();
-    presenceTimer = setInterval(() => heartbeat(), 15000);
   }
   requestAnimationFrame(() => {
     if (isNew) (newRequester ? subjectInput : requesterBtn)?.focus();
@@ -1358,8 +1212,6 @@ export function mount(main, { id }) {
     // closing, deleting or merging it, has already let it go.
     if (app.tabs.some((t) => t.id === draftKey)) saveDraft();
     unbind();
-    clearInterval(presenceTimer);
-    heartbeat(true);
     app.replica.removeEventListener('change', onChange);
     document.title = 'Help Desk';
   };

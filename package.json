@@ -1,14 +1,13 @@
 {
   "name": "help-desk",
   "version": "0.1.0",
-  "description": "Help Desk: shared inbox, tickets, customers, help center and reports, stored in your own Puter cloud.",
+  "description": "Browser workspace for local help desk tickets, notes, customers, and attachments in WebOS",
   "type": "module",
   "private": true,
   "license": "MIT",
   "scripts": {
     "dev": "vite",
     "build": "npm run check:licenses && vite build",
-    "build:worker": "vite build --config vite.worker.config.js",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",

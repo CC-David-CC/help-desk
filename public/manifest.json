@@ -1,7 +1,7 @@
 {
   "name": "Help Desk",
   "short_name": "Help Desk",
-  "description": "Answer customer requests as a team: shared ticket inbox, help center, macros and reports.",
+  "description": "Record local support tickets, internal notes, attachments, customers and reports.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

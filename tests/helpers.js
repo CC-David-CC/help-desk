@@ -50,3 +50,11 @@ export async function makeDesk(t, { withAgent = true, portal = false } = {}) {
   if (portal) await t.ok(OWNER, 'PUT', `/api/d/${desk}/meta`, { portal: { enabled: true, title: 'Acme Help' } });
   return desk;
 }
+
+export function setTestWorkspace() {
+  window.deskWorkspace = {
+    actor: { uuid: 'owner-test', username: 'olivia' },
+    kv: new MemoryKV(),
+    registry: new MemoryKV(),
+  };
+}

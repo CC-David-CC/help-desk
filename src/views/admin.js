@@ -15,10 +15,6 @@ import { app } from '../app.js';
 export const SECTIONS = [
   { group: 'Settings', items: [
     { id: 'general', label: 'General', icon: 'sliders-horizontal', load: () => import('./admin-settings.js'), fn: 'renderGeneral' },
-    { id: 'team', label: 'Team', icon: 'users', load: () => import('./admin-team.js'), fn: 'renderTeam' },
-    { id: 'groups', label: 'Groups', icon: 'users-round', load: () => import('./admin-team.js'), fn: 'renderGroups' },
-    { id: 'help-center', label: 'Help center', icon: 'globe', load: () => import('./admin-settings.js'), fn: 'renderHelpCenter' },
-    { id: 'email', label: 'Email', icon: 'mail', load: () => import('./admin-settings.js'), fn: 'renderEmail' },
   ] },
   { group: 'Workflow', items: [
     { id: 'macros', label: 'Macros', icon: 'zap', rules: true },

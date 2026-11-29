@@ -6,10 +6,9 @@
  *   server: the server this user deployed, if any { name, path, build }
  *   last:   the desk they used most recently
  */
-import { sdk } from './puter.js';
 import { USER_DOC_KEY } from '../shared/keys.js';
 
-const registry = () => import.meta.env?.PROD ? window.deskWorkspace.registry : sdk().kv;
+const registry = () => window.deskWorkspace.registry;
 
 export const deskRef = (server, desk) => `${server}/${desk}`;
 

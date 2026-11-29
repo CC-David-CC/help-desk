@@ -1,3 +1,4 @@
+import { setTestWorkspace } from './helpers.js';
 /** A task's due date, far from UTC (here UTC+14). */
 process.env.TZ = 'Pacific/Kiritimati';
 
@@ -20,10 +21,10 @@ const root = document.createElement('div');
 
 beforeAll(async () => {
   localStorage.clear();
-  await import('../dev/mock-puter.js');
+  setTestWorkspace();
   ({ app } = await import('../src/app.js'));
   const { mountShell } = await import('../src/views/shell.js');
-  const { currentUser } = await import('../src/client/puter.js');
+  const { currentUser } = await import('../src/client/workspace.js');
   document.body.append(root);
   app.user = await currentUser();
   await app.loadDoc();
@@ -41,7 +42,7 @@ afterAll(() => {
 
 describe('due date', () => {
   it('shows the day that was chosen', async () => {
-    const res = await app.api.post('/tickets', { subject: 'Renew the certificate', type: 'task', requester: { email: 'ops@example.com', name: 'Ops' }, comment: { html: '<p>Before it expires</p>', public: true } });
+    const res = await app.api.post('/tickets', { subject: 'Renew the certificate', type: 'task', requester: { email: 'ops@example.com', name: 'Ops' }, comment: { html: '<p>Before it expires</p>', public: false } });
     app.replica.upsert('t', res.ticket);
     location.hash = `#/tickets/${res.ticket.id}`;
     window.dispatchEvent(new HashChangeEvent('hashchange'));

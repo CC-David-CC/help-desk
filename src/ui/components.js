@@ -6,20 +6,9 @@ import { h, uid, clear, composing } from './dom.js';
 import { icon } from './icons.js';
 import { openPicker } from './popover.js';
 import { initials, STATUS_LABEL, PRIORITY_LABEL, normTag } from '../shared/model.js';
-import { profilePicture } from '../client/puter.js';
 
-/** Initials avatar; for Puter users, the profile picture when available. */
-export function avatar(name, { size = '', username = null, agent = false, title = null } = {}) {
-  const el = h(`span.avatar${size ? `.${size}` : ''}${agent ? '.agent' : ''}`, { 'aria-hidden': 'true', title: title || undefined }, initials(name));
-  if (username !== null) {
-    profilePicture(username || undefined).then((pic) => {
-      if (pic && el.isConnected !== false) {
-        clear(el);
-        el.append(h('img', { src: pic, alt: '' }));
-      }
-    });
-  }
-  return el;
+export function avatar(name, { size = '', agent = false, title = null } = {}) {
+  return h(`span.avatar${size ? `.${size}` : ''}${agent ? '.agent' : ''}`, { 'aria-hidden': 'true', title: title || undefined }, initials(name));
 }
 
 export function statusBadge(status, { compact = false } = {}) {
