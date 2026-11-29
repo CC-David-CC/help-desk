@@ -227,3 +227,4 @@
   .toasts { left: 16px; right: 16px; bottom: 72px; align-items: stretch; }
   .toast { width: auto; }
 }
+html[data-webos] .rail-github, html[data-webos] [aria-label="Summarize the conversation"] {display:none}

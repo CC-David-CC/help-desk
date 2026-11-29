@@ -3,6 +3,7 @@
  * offline stand-in in demo mode) and the signed-in user.
  */
 export function sdk() {
+  if (import.meta.env?.PROD) return undefined;
   return typeof window !== 'undefined' ? window.puter : undefined;
 }
 
@@ -12,7 +13,7 @@ export function puterEnv() {
 
 /** Inside the Puter desktop the session belongs to Puter, so no sign out. */
 export function canSignOut() {
-  return puterEnv() !== 'app';
+  return !import.meta.env?.PROD && puterEnv() !== 'app';
 }
 
 export function isSignedIn() {
@@ -25,6 +26,7 @@ export function isSignedIn() {
 
 let userPromise = null;
 export function currentUser({ refresh = false } = {}) {
+  if (import.meta.env?.PROD) return Promise.resolve(window.deskWorkspace.actor);
   if (refresh) userPromise = null;
   userPromise ||= sdk().auth.getUser().then((u) => ({ uuid: String(u.uuid), username: String(u.username || ''), email: u.email || null }));
   userPromise.catch(() => { userPromise = null; });

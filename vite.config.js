@@ -1,22 +1,23 @@
+import {readFileSync,readdirSync} from 'node:fs';
+import {join} from 'node:path';
 import { defineConfig } from 'vite';
-import puterLocalhost from '../../dev/puter-localhost.mjs';
 
 export default defineConfig({
+
   base: './',
-  plugins: [puterLocalhost('help-desk')],
-  build: {
-    target: 'es2022',
-    cssTarget: 'safari15',
-    rollupOptions: {
-      input: { main: 'index.html' },
+  publicDir: false,
+  plugins: [{
+    name:'help-desk-hosted-assets',
+    generateBundle() {
+      const add = name => this.emitFile({type:'asset',fileName:name,source:readFileSync(join('public',name))});
+      for (const name of ['manifest.json','favicon.ico','icon-192.png','icon-512.png','icon-512-maskable.png']) add(name);
+      for (const folder of ['legal']) for (const name of readdirSync(join('public',folder))) add(folder+'/'+name);
     },
-  },
-  server: {
-    port: 5291,
-  },
+  }],
+
+  build: { rollupOptions:{input:['index.html','native.html']},target: 'es2022', cssTarget: 'safari15' },
   test: {
-    environment: 'jsdom',
+    environment: 'jsdom', setupFiles:['tests/setup.js'],
     include: ['tests/**/*.test.js'],
-    setupFiles: ['tests/setup.js'],
   },
 });

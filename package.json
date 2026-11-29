@@ -6,8 +6,8 @@
   "private": true,
   "license": "MIT",
   "scripts": {
-    "dev": "npm run build:worker && vite",
-    "build": "npm run check:licenses && npm run build:worker && vite build",
+    "dev": "vite",
+    "build": "npm run check:licenses && vite build",
     "build:worker": "vite build --config vite.worker.config.js",
     "preview": "vite preview",
     "test": "vitest run",

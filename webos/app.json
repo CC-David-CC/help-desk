@@ -1,0 +1,8 @@
+{
+  "id": "help-desk",
+  "name": "Help Desk",
+  "entry": "index.mjs",
+  "extension": ".helpdesk",
+  "schema": "help-desk/1",
+  "scopedStorage": true
+}

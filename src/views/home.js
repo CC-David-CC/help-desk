@@ -132,7 +132,7 @@ export function mount(main, { route }) {
     }
     aside.append(h('section.card.home-stats', h('div.card-head', h('h2', 'Your week')),
       h('div.stats', stat('Open, assigned to you', mineOpen), stat('Open in your groups', groupOpen), stat('Solved this week', solvedWeek), stat('Satisfaction', rated ? `${Math.round((good / rated) * 100)}%` : '-', rated ? `${rated} rating${rated === 1 ? '' : 's'}` : 'No ratings yet'))));
-    if (app.isAdmin) setupChecklist(aside);
+    if (!import.meta.env?.PROD && app.isAdmin) setupChecklist(aside);
   }
 
   function setupChecklist(container) {

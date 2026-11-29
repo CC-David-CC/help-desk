@@ -37,7 +37,7 @@ let localBackend = null;
 async function local() {
   if (!localBackend) {
     const { createBackend } = await import('../server/backend.js');
-    const p = sdk();
+    const p = import.meta.env?.PROD ? window.deskWorkspace : sdk();
     localBackend = createBackend({
       kv: p.kv,
       fs: p.fs,
@@ -84,6 +84,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** One request to a desk server. Retries reads on network errors. */
 export async function request(server, method, path, { body = null, raw = null, headers = {}, signal, asResponse = false, retries = method === 'GET' ? 2 : 0 } = {}) {
+  if (import.meta.env?.PROD) {
+    const project = window.deskWorkspace;
+    const route = path.split('?')[0];
+    const create = !project.desk && route === '/api/desks' && method === 'POST';
+    const prefix = '/api/d/' + project.desk + '/';
+    if (server !== LOCAL || !create && (!route.startsWith(prefix) || !/^(bootstrap|sync|records|tickets|tickets-bulk|files|users|users-import|orgs|articles|export)(?:\/|$)/.test(route.slice(prefix.length))) || body?.comment?.public || body?.public) {
+      throw new ApiError(403,{message:'Only local desk editing is available.'});
+    }
+    const result = await callLocal(method,path,{body,raw,headers});
+    if (method !== 'GET' && !route.endsWith('/presence')) project.change?.();
+    return result;
+  }
   if (server === LOCAL) {
     const out = await callLocal(method, path, { body, raw, headers });
     return out;

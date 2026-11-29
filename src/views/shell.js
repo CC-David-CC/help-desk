@@ -64,6 +64,7 @@ function resolve(route) {
     case 'reports':
       return { view: 'reports', nav: 'reports', sub: b || null };
     case 'admin':
+      if (import.meta.env?.PROD) return {view:'home',nav:'home'};
       return { view: 'admin', nav: 'admin', sub: b || null };
     case 'search':
       return { view: 'search', nav: null };
@@ -95,7 +96,7 @@ export function mountShell(root) {
   );
 
   /* Top bar */
-  const deskBtn = h('button.desk-switch', { type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => openDeskMenu(deskBtn) });
+  const deskBtn = h('button.desk-switch', { disabled: import.meta.env?.PROD, type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => openDeskMenu(deskBtn) });
   const tabsEl = h('nav.tabs', { 'aria-label': 'Open tickets' });
   const addBtn = h('button.btn.btn-ghost.add-btn', { type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => openAddMenu(addBtn) }, icon('plus', { size: 16 }), h('span.add-label', 'Add'));
   const searchBtn = h('button.search-btn', { type: 'button', onclick: () => go('/search'), 'aria-label': 'Search (press /)' }, icon('search', { size: 16 }), h('span.search-label', 'Search'), h('kbd', '/'));
@@ -122,7 +123,7 @@ export function mountShell(root) {
     const meta = app.replica?.meta;
     deskBtn.append(h('span.desk-name.ellipsis', meta?.name || 'Help desk'), icon('chevron-down', { size: 14 }));
     deskBtn.setAttribute('aria-label', `Help desk: ${meta?.name || ''}. Switch help desk`);
-    adminLink.hidden = !app.isAdmin;
+    adminLink.hidden = import.meta.env?.PROD || !app.isAdmin;
     clear(profileBtn);
     const me = app.me;
     profileBtn.append(avatar(me?.name || app.user?.username || '?', { username: '' }));
@@ -186,6 +187,7 @@ export function mountShell(root) {
 
   /* Menus */
   function openDeskMenu(anchor) {
+    if (import.meta.env?.PROD) return;
     const items = [{ heading: 'Help desks' }];
     for (const d of app.desks()) {
       const ref = `${d.server}/${d.desk}`;
@@ -241,7 +243,7 @@ export function mountShell(root) {
         },
       });
     }
-    return items;
+    return import.meta.env?.PROD ? items.filter(i => i.heading || ['System','Dark','Light'].includes(i.label)) : items;
   }
 
   function openProfileMenu(anchor) {
@@ -252,7 +254,7 @@ export function mountShell(root) {
     openMenu(anchor, [
       { label: 'Organizations', icon: 'building', run: () => go('/orgs') },
       { label: 'Reports', icon: 'chart-column', run: () => go('/reports') },
-      app.isAdmin ? { label: 'Admin', icon: 'settings', run: () => go('/admin') } : null,
+      !import.meta.env?.PROD && app.isAdmin ? { label: 'Admin', icon: 'settings', run: () => go('/admin') } : null,
       { label: 'Search', icon: 'search', run: () => go('/search') },
       { separator: true },
       ...profileItems().slice(1),

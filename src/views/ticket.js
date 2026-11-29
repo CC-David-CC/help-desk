@@ -55,7 +55,7 @@ export function mount(main, { id }) {
   let events = [];
   let loaded = false;
   let patch = { ...(draft.patch || {}) };
-  let mode = draft.mode || 'public';
+  let mode = import.meta.env?.PROD ? 'internal' : draft.mode || 'public';
   let attachments = [...(draft.attachments || [])];
   let macroUsed = draft.macro || null;
   let filter = 'all';
@@ -97,13 +97,13 @@ export function mount(main, { id }) {
       { sep: true },
       { icon: 'paperclip', label: 'Attach files', run: () => fileInput.click() },
       { icon: 'zap', label: 'Apply a macro', run: () => pickMacro(macroBtn) },
-      { icon: 'sparkles', label: 'Writing assistant', run: () => openAiMenu() },
+      ...(!import.meta.env?.PROD ? [{ icon: 'sparkles', label: 'Writing assistant', run: () => openAiMenu() }] : []),
     ],
   });
   editor.onFiles = (files) => upload(files);
   const fileInput = h('input', { type: 'file', multiple: true, hidden: true, onchange: () => { upload([...fileInput.files]); fileInput.value = ''; } });
   const attachList = h('ul.t-attachments', { 'aria-label': 'Attachments' });
-  const modeBtn = h('button.mode-btn', { type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => openModeMenu() });
+  const modeBtn = h('button.mode-btn', { disabled: import.meta.env?.PROD, type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: () => openModeMenu() });
   const ccWrap = h('div.t-cc');
   const composerHead = h('div.t-composer-head', modeBtn, ccWrap);
 
@@ -119,12 +119,13 @@ export function mount(main, { id }) {
   }
 
   function setMode(m) {
-    mode = m;
+    mode = import.meta.env?.PROD ? 'internal' : m;
     paintMode();
     saveDraft();
   }
 
   function openModeMenu() {
+    if (import.meta.env?.PROD) return;
     openMenu(modeBtn, [
       { label: 'Public reply', icon: 'reply', checked: mode === 'public', desc: 'The requester and CCs get it by email', shortcut: 'R', run: () => { setMode('public'); editor.focus(); } },
       { label: 'Internal note', icon: 'lock', checked: mode === 'internal', desc: 'Only agents can see it', shortcut: 'N', run: () => { setMode('internal'); editor.focus(); } },
@@ -487,6 +488,7 @@ export function mount(main, { id }) {
   }
 
   function openAiMenu() {
+    if (import.meta.env?.PROD) return;
     aiAssist({
       anchor: composer.querySelector('[aria-label="Writing assistant"]') || composer,
       editor,
@@ -859,6 +861,7 @@ export function mount(main, { id }) {
   }
 
   async function summarize() {
+    if (import.meta.env?.PROD) return;
     if (!events.length) return;
     summaryEl.hidden = false;
     clear(summaryEl);
@@ -1019,7 +1022,7 @@ export function mount(main, { id }) {
     painted = null;
     clear(eventsEl);
     if (isNew) {
-      eventsEl.append(h('div.t-new-hint', icon('info', { size: 15 }), h('p', 'Choose the requester, add a subject and describe the request. Use ', h('strong', 'Public reply'), ' to send the requester a message, or ', h('strong', 'Internal note'), ' to only record it.')));
+      if (!import.meta.env?.PROD) eventsEl.append(h('div.t-new-hint', icon('info', { size: 15 }), h('p', 'Choose the requester, add a subject and describe the request. Use ', h('strong', 'Public reply'), ' to send the requester a message, or ', h('strong', 'Internal note'), ' to only record it.')));
       return;
     }
     if (!loaded) {
