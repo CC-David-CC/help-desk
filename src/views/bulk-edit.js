@@ -5,18 +5,19 @@ import { selectField, tagsInput, field } from '../ui/components.js';
 import { toast, toastError } from '../ui/toast.js';
 import { plural } from '../ui/format.js';
 import { app } from '../app.js';
-import { statusOptions, priorityOptions, typeOptions, assigneeOptions, splitAssignee } from './options.js';
+import { statusOptions, priorityOptions, typeOptions, ticketAssigneeOptions, ticketLocationOptions } from './options.js';
 
 const KEEP = '__keep__';
 
 export function bulkEditDialog(ids, done) {
   const keep = { value: KEEP, label: 'No change' };
-  const state = { status: KEEP, priority: KEEP, type: KEEP, assignee: KEEP, addTags: [], removeTags: [] };
+  const state = { status: KEEP, priority: KEEP, type: KEEP, assignee: KEEP, group: KEEP, addTags: [], removeTags: [] };
   const mk = (key, opts) => selectField({ id: uid(key), value: KEEP, options: () => [keep, ...opts()], onChange: (v) => { state[key] = v; } });
   const status = mk('status', statusOptions);
   const priority = mk('priority', priorityOptions);
   const type = mk('type', typeOptions);
-  const assignee = mk('assignee', assigneeOptions);
+  const assignee = mk('assignee', ticketAssigneeOptions);
+  const location = mk('group', ticketLocationOptions);
   const tagSuggest = () => [...new Set([...app.replica.tickets.values()].flatMap((t) => t.tags || []))].sort();
   const add = tagsInput({ id: uid('add'), onChange: (v) => { state.addTags = v; }, suggestions: tagSuggest, label: 'Add tags' });
   const remove = tagsInput({ id: uid('rm'), onChange: (v) => { state.removeTags = v; }, suggestions: tagSuggest, label: 'Remove tags' });
@@ -25,6 +26,7 @@ export function bulkEditDialog(ids, done) {
     description: 'Only the fields you change are updated.',
     body: h('div.form-grid',
       field('Status', status), field('Priority', priority), field('Type', type), field('Assignee', assignee),
+      field('Location', location),
       field('Add tags', add), field('Remove tags', remove)),
     actions: [
       { label: 'Cancel' },
@@ -35,7 +37,8 @@ export function bulkEditDialog(ids, done) {
           if (state.status !== KEEP) base.status = state.status;
           if (state.priority !== KEEP) base.priority = state.priority;
           if (state.type !== KEEP) base.type = state.type;
-          if (state.assignee !== KEEP) Object.assign(base, splitAssignee(state.assignee));
+          if (state.assignee !== KEEP) base.assignee = state.assignee;
+          if (state.group !== KEEP) base.group = state.group;
           const tagsChange = state.addTags.length || state.removeTags.length;
           if (!Object.keys(base).length && !tagsChange) return true;
           let failed = 0;

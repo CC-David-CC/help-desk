@@ -8,6 +8,7 @@ import { app } from '../app.js';
 
 const SECTIONS = [
   { id: 'views', label: 'Views', icon: 'layout-list' },
+  { id: 'locations', label: 'Locations', icon: 'building' },
   { id: 'macros', label: 'Macros', icon: 'zap' },
 ];
 

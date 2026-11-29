@@ -56,14 +56,17 @@ function agentOpts(meLabel) {
   return [{ value: 'me', label: meLabel }, ...agents.map((a) => ({ value: a.uuid, label: a.name, keywords: a.username }))];
 }
 
-function groupOpts(emptyLabel = 'No group') {
-  return [{ value: '', label: emptyLabel }, ...(app.replica?.cfg?.groups || []).map((g) => ({ value: g.id, label: g.name }))];
+function locationOpts(forAssignment, current) {
+  const locations = app.replica?.cfg?.groups || [];
+  return [{ value: '', label: 'No location' }, ...locations
+    .filter((location) => !forAssignment || !location.archived || location.id === current)
+    .map((location) => ({ value: location.id, label: location.name, desc: location.archived ? 'Archived' : undefined }))];
 }
 
 const MISSING = {
   assignee: 'Former agent',
   agent: 'Former agent',
-  group: 'Deleted group',
+  group: 'Unknown location',
   requester: 'Deleted customer',
   organization: 'Deleted organization',
   'field-option': 'Removed option',
@@ -86,7 +89,7 @@ function valueControl(kind, value, onValue, { label, field, context }) {
         }
       } else {
         // A saved choice that no longer exists (a deactivated agent, a
-        // deleted group or customer, a removed option) is kept as it is:
+        // removed location or customer, a removed option) is kept as it is:
         // rewriting it would silently change the rule on the next save.
         const base = opts;
         const missing = { value, label: MISSING[kind] || String(value) };
@@ -130,7 +133,7 @@ function valueControl(kind, value, onValue, { label, field, context }) {
     case 'agent':
       return sel(() => agentOpts(context === 'trigger' ? 'The agent making the update' : 'The agent applying it'));
     case 'group':
-      return sel(() => groupOpts(context === 'action' ? 'No group' : 'No group'));
+      return sel(() => locationOpts(context === 'action', value));
     case 'requester':
       return sel(() => [...(app.replica?.users?.values() || [])].sort((a, b) => a.name.localeCompare(b.name)).map((u) => ({ value: u.id, label: u.name, desc: u.email || '', keywords: u.email || '' })), { pickFirst: false });
     case 'organization':

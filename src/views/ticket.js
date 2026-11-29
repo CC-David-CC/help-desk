@@ -22,8 +22,8 @@ import { sanitizeHtml, escapeHtml, htmlToText } from '../shared/html.js';
 import { app } from '../app.js';
 import { openBlob } from '../ui/files.js';
 import {
-  statusOptions, priorityOptions, typeOptions, assigneeOptions, assigneeValue, splitAssignee, assigneeLabel,
-  agentOptions, userOption, fieldValueLabel, myGroup,
+  statusOptions, priorityOptions, typeOptions, ticketLocationOptions, ticketAssigneeOptions,
+  agentOptions, userOption, fieldValueLabel,
 } from './options.js';
 import { playQueue } from './views.js';
 
@@ -513,23 +513,23 @@ export function mount(main, { id }) {
       icon('chevron-down', { size: 16 }));
     props.append(field('Requester', requesterBtn, { id: reqId }));
 
-    const asgId = uid('asg');
-    const t = { group: value('group'), assignee: value('assignee') };
-    const asg = selectField({
-      id: asgId, value: assigneeValue(t), options: assigneeOptions, label: 'Assignee', disabled: closed,
-      onChange: (v) => {
-        const { group, assignee } = splitAssignee(v);
-        setField('group', group, { quiet: true });
-        setField('assignee', assignee);
-      },
+    const location = value('group');
+    const locationControl = selectField({
+      value: location, options: () => ticketLocationOptions(location), label: 'Location', disabled: closed,
+      onChange: (v) => setField('group', v),
     });
-    if (!assigneeOptions().some((o) => o.value === assigneeValue(t))) {
-      asg.querySelector('.value').textContent = assigneeLabel(t);
-    }
-    const takeIt = t.assignee !== me?.uuid && !closed
-      ? h('button.link-btn', { type: 'button', onclick: () => { setField('group', value('group') || myGroup(), { quiet: true }); setField('assignee', me.uuid); } }, 'take it')
+    props.append(field('Location', locationControl, { id: locationControl.id }));
+
+    const assignee = value('assignee');
+    const asg = selectField({
+      value: assignee, options: ticketAssigneeOptions, label: 'Assignee', disabled: closed,
+      placeholder: assignee ? app.memberName(assignee) : 'Unassigned',
+      onChange: (v) => setField('assignee', v),
+    });
+    const takeIt = assignee !== me?.uuid && !closed
+      ? h('button.link-btn', { type: 'button', onclick: () => setField('assignee', me.uuid) }, 'take it')
       : null;
-    props.append(field('Assignee', asg, { id: asgId, action: takeIt }));
+    props.append(field('Assignee', asg, { id: asg.id, action: takeIt }));
 
     const followers = value('followers') || [];
     const folWrap = h('div.chips');
@@ -798,7 +798,7 @@ export function mount(main, { id }) {
         case 'priority': return PRIORITY_LABEL[v] || v;
         case 'type': return TYPE_LABEL[v] || v;
         case 'assignee': return app.memberName(v);
-        case 'group': return (app.replica.cfg.groups || []).find((g) => g.id === v)?.name || 'Deleted group';
+        case 'group': return (app.replica.cfg.groups || []).find((g) => g.id === v)?.name || 'Unknown location';
         case 'requester': return app.userName(v);
         case 'followers': return v.map((x) => app.memberName(x)).join(', ');
         case 'tags': case 'ccs': return v.join(', ');
@@ -816,7 +816,7 @@ export function mount(main, { id }) {
     };
     const label = c.field.startsWith('field:')
       ? (app.replica.cfg.fields || []).find((d) => d.id === c.field.slice(6))?.title || 'Field'
-      : { status: 'Status', priority: 'Priority', type: 'Type', assignee: 'Assignee', group: 'Group', requester: 'Requester', tags: 'Tags', followers: 'Followers', ccs: 'CCs', subject: 'Subject', deleted: 'Trash', spam: 'Spam', dueAt: 'Due date', problem: 'Problem' }[c.field] || c.field;
+      : { status: 'Status', priority: 'Priority', type: 'Type', assignee: 'Assignee', group: 'Location', requester: 'Requester', tags: 'Tags', followers: 'Followers', ccs: 'CCs', subject: 'Subject', deleted: 'Trash', spam: 'Spam', dueAt: 'Due date', problem: 'Problem' }[c.field] || c.field;
     return h('span.chg', h('span.chg-field', label), ' ', h('span.chg-from', fmt(c.field, c.from)), icon('chevron-right', { size: 12 }), h('span.chg-to', fmt(c.field, c.to)));
   };
 
@@ -1162,7 +1162,7 @@ export function mount(main, { id }) {
   const unbind = bind('ticket', {
     n: () => editor.focus(),
     m: () => pickMacro(macroBtn),
-    a: () => { if (!isNew) { setField('group', value('group') || myGroup(), { quiet: true }); setField('assignee', me.uuid); announce('Assigned to you. Submit to save.'); } },
+    a: () => { if (!isNew) { setField('assignee', me.uuid); announce('Assigned to you. Submit to save.'); } },
     'mod+enter': () => submit(),
     'alt+shift+o': () => submit('open'),
     'alt+shift+p': () => submit('pending'),

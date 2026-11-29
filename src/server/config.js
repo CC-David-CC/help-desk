@@ -7,6 +7,7 @@ import { cleanLine, cleanText, FIELD_TYPES, PRIORITIES, normTags, normEmail } fr
 import { sanitizeHtml } from '../shared/html.js';
 import { CONDITION_FIELDS } from '../shared/rules.js';
 import { ValidationError } from '../shared/model.js';
+import { canonicalTimeZone } from '../shared/time-zone.js';
 
 const ID = /^[a-z0-9-]{2,40}$/;
 const MAX_ITEMS = 500;
@@ -61,9 +62,24 @@ function actions(value) {
 
 const VALIDATORS = {
   groups(value) {
-    return arr(value, 200)
-      .map((g) => (id(g?.id) && cleanLine(g.name, 80) ? { id: g.id, name: cleanLine(g.name, 80), desc: cleanLine(g.desc, 300) } : null))
-      .filter(Boolean);
+    if (!Array.isArray(value) || value.length > 200) throw new ValidationError('A desk can have up to 200 locations', 'groups');
+    const ids = new Set();
+    const names = new Set();
+    return value.map((g) => {
+      const name = cleanLine(g?.name, 80);
+      if (!id(g?.id) || !name || ids.has(g.id) || names.has(name.toLowerCase())) {
+        throw new ValidationError('Give each location a unique name and identifier', 'groups');
+      }
+      ids.add(g.id);
+      names.add(name.toLowerCase());
+      const location = { id: g.id, name, desc: cleanLine(g.desc, 300) };
+      if (g.timeZone) {
+        location.timeZone = canonicalTimeZone(g.timeZone);
+        if (!location.timeZone) throw new ValidationError('Choose a valid IANA time zone', 'timeZone');
+      }
+      if (g.archived === true) location.archived = true;
+      return location;
+    });
   },
   macros(value) {
     return arr(value)

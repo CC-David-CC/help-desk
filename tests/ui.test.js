@@ -106,6 +106,22 @@ describe('agent workspace', () => {
     await expect(app.api.put('/cfg/triggers', { value: [] })).rejects.toMatchObject({ status: 403 });
   });
 
+  it('keeps archived locations on existing tickets and refuses new assignments', async () => {
+    const locations = app.replica.cfg.groups;
+    const regional = { id: 'tokyo', name: 'Tokyo', desc: '', timeZone: 'Asia/Tokyo' };
+    const [first, second] = [...app.replica.tickets.values()];
+    await expect(app.saveConfig('groups', [...locations, { ...regional, timeZone: 'Asia/Invalid' }])).rejects.toMatchObject({ status: 400 });
+    await app.saveConfig('groups', [...locations, regional]);
+    const assigned = await app.updateTicket(first.id, { patch: { group: regional.id } });
+    expect(assigned.ticket.group).toBe(regional.id);
+    await app.saveConfig('groups', [...locations, { ...regional, archived: true }]);
+    const edited = await app.updateTicket(first.id, { patch: { group: regional.id, priority: 'high' } });
+    expect(edited.ticket.group).toBe(regional.id);
+    await expect(app.updateTicket(second.id, { patch: { group: regional.id } })).rejects.toMatchObject({ status: 400 });
+    await app.updateTicket(first.id, { patch: { group: null } });
+    await app.saveConfig('groups', locations);
+  });
+
   it('records internal notes as private', async () => {
     const t = [...app.replica.tickets.values()].find((x) => x.subject === 'Refund please');
     await go(`#/tickets/${t.id}`);

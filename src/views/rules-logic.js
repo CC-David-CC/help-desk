@@ -139,7 +139,7 @@ export function actionFields(kind, customFields = []) {
     { value: 'priority', label: 'Set priority' },
     { value: 'type', label: 'Set type' },
     { value: 'assignee', label: 'Assign to' },
-    { value: 'group', label: 'Set group' },
+    { value: 'group', label: 'Set location' },
     { value: 'add_tags', label: 'Add tags' },
     { value: 'remove_tags', label: 'Remove tags' },
     { value: 'set_tags', label: 'Replace tags with' },
@@ -213,7 +213,7 @@ function valueText(kind, v, names = {}, field = '') {
       if (v === 'me') return 'the current agent';
       if (!v) return 'no one';
       return names.agent?.(v) || 'a former agent';
-    case 'group': return v ? names.group?.(v) || 'a deleted group' : 'no group';
+    case 'group': return v ? names.group?.(v) || 'an unknown location' : 'no location';
     case 'requester': return v ? names.user?.(v) || `customer ${v}` : 'anyone';
     case 'organization': return v ? names.org?.(v) || `organization ${v}` : 'no organization';
     case 'hours': return `${Number(v) || 0} ${Number(v) === 1 ? 'hour' : 'hours'}`;
@@ -274,7 +274,7 @@ export function describeAction(a, names = {}, customFields = []) {
     case 'priority': return a.value ? `Set priority to ${valueText('priority', a.value)}` : 'Clear priority';
     case 'type': return a.value ? `Set type to ${valueText('type', a.value)}` : 'Clear type';
     case 'assignee': return a.value ? `Assign to ${valueText('assignee', a.value, names)}` : 'Unassign';
-    case 'group': return a.value ? `Move to ${valueText('group', a.value, names)}` : 'Clear group';
+    case 'group': return a.value ? `Move to ${valueText('group', a.value, names)}` : 'Clear location';
     case 'add_tags': return `Add tags ${valueText('tags', a.value)}`;
     case 'remove_tags': return `Remove tags ${valueText('tags', a.value)}`;
     case 'set_tags': return `Replace tags with ${valueText('tags', a.value)}`;

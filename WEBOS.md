@@ -2,7 +2,9 @@
 
 This independent silo imports src/help-desk from HeyPuter/everything at 4942b165249ac1bec4109063cee242824877309e, with its MIT license, dependency lock and notices. Run npm ci, npm test -- --maxWorkers=2 --testTimeout=30000 and npm run build.
 
-The .helpdesk file stores one desk's native tickets, internal notes, customers, changes of status, configuration, and attachment records and bytes. The browser runs the original local desk engine with an in-memory store owned by the current project. WebOS supplies the active identity and Files handles accepted revisions. The editor uses mountFramedJsonProject and projectAttachments from the WebOS viewer. Team invites, public help centers, sending and AI assistance belong to a separate service pass. CRM shares customer concepts and Wiki shares knowledge articles.
+The .helpdesk file stores one desk's native tickets, internal notes, customers, changes of status, configuration, and attachment records and bytes. The browser runs the original local desk engine with an in-memory store owned by the current project. WebOS supplies the active identity and Files handles accepted revisions. The editor uses mountFramedJsonProject and projectAttachments from the WebOS viewer. Create queues under **Views** and internal macros under **Desk settings**. Under **Desk settings → Locations**, give each location an IANA time zone and then assign it on the ticket or by bulk edit. Use the **Location** condition for a saved queue. Reports and CSV use the selected location’s calendar. An all-location report uses the browser’s time zone and identifies it in the report. Archived locations stay on existing tickets and remain available for historical reporting. The report limits custom selections to the latest 366 days of the chosen range.
+
+Team invites, public help centers, sending and AI assistance belong to a separate service pass. CRM shares customer concepts and Wiki shares knowledge articles.
 
 ## Physical phone replay
 
@@ -10,3 +12,5 @@ The .helpdesk file stores one desk's native tickets, internal notes, customers, 
 2. Open the ticket, add an internal note, and submit as Pending. Save as Review.helpdesk, close and reopen from My files in a fresh sign-in. Check the ticket, notes, attachment and status.
 3. Add a second note, try Save as at an occupied path, then save the original and reopen. Verify both the newer note and the occupied file.
 4. As Anon create a different ticket, save and reopen the temporary file. A fresh guest session should have neither the earlier guest file nor the account file.
+
+5. In **Desk settings → Locations**, create Los Angeles with `America/Los_Angeles` and Tokyo with `Asia/Tokyo`. In two tickets, pick different locations under **Details** and submit. Under **Reports**, choose each location and check the named time zone and the tickets created. Save and reopen the project from My files.

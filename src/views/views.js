@@ -201,7 +201,7 @@ export function mount(main, { id }) {
     const link = (v) => h('a.side-link', { href: `#/views/${v.id}`, 'aria-current': v.id === viewId ? 'page' : undefined }, h('span.ellipsis', v.title), h('span.count', String(counts.get(v.id) ?? 0)));
     side.append(h('div', list.filter((v) => v.id.startsWith('sys-')).map(link)));
     const custom = list.filter((v) => !v.id.startsWith('sys-'));
-    if (custom.length) side.append(h('div.side-group', 'Shared views'), h('div', custom.map(link)));
+    if (custom.length) side.append(h('div.side-group', 'Saved views'), h('div', custom.map(link)));
     side.append(h('div.side-sep'), h('div', SPECIAL_VIEWS.map(link)));
   }
 

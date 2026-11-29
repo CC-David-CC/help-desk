@@ -65,6 +65,37 @@ describe('dates', () => {
   });
 });
 
+describe('location report calendars', () => {
+  it('includes the same instant on different dates by local zone and keeps true elapsed time', () => {
+    const zones = ['Asia/Tokyo', 'America/Los_Angeles'];
+    const now = Date.parse('2026-11-02T12:00:00Z');
+    const recorded = Date.parse('2026-11-01T07:30:00Z');
+    const solvedAt = Date.parse('2026-11-01T09:30:00Z');
+    const tickets = [
+      ticket({ group: 'tokyo', createdAt: recorded, status: 'solved', solvedAt }),
+      ticket({ group: 'los-angeles', createdAt: recorded, status: 'solved', solvedAt }),
+    ];
+    const settings = { from: '2026-11-01', to: '2026-11-01' };
+    for (const [index, group] of ['tokyo', 'los-angeles'].entries()) {
+      const scope = resolveRange('custom', now, settings, zones[index]);
+      const result = computeReport(tickets, { ...scope, filters: { group } });
+      expect(result.current).toMatchObject({ created: 1, solved: 1, medianResolution: 2 * H });
+      expect(result.daily).toEqual([{ day: Date.parse('2026-11-01T00:00:00Z'), created: 1, solved: 1 }]);
+      expect(result.heat[6][index === 0 ? 16 : 0]).toBe(1);
+    }
+
+    const boundary = [ticket({ createdAt: Date.parse('2026-10-31T22:30:00Z') })];
+    const created = zones.map((zone) => computeReport(boundary, resolveRange('custom', now, settings, zone)).current.created);
+    expect(created).toEqual([1, 0]);
+  });
+
+  it('limits oversized date ranges and keeps the chosen end date', () => {
+    const range = resolveRange('custom', NOW, { from: '2020-01-01', to: '2026-11-05' }, 'Asia/Tokyo');
+    expect(range).toMatchObject({ days: 366, limited: true });
+    expect(dayKey(range.to - 1, true)).toBe('2026-11-05');
+  });
+});
+
 describe('helpers', () => {
   it('computes medians of odd, even and empty lists', () => {
     expect(median([5, 1, 3])).toBe(3);

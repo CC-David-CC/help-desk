@@ -69,7 +69,7 @@ export async function request(server, method, path, { body = null, raw = null, h
   const create = !project.desk && route === '/api/desks' && method === 'POST';
   const prefix = '/api/d/' + project.desk + '/';
   const operation = route.slice(prefix.length);
-  const localConfig = method === 'PUT' && ['cfg/views', 'cfg/macros'].includes(operation);
+  const localConfig = method === 'PUT' && ['cfg/views', 'cfg/macros', 'cfg/groups'].includes(operation);
   const available = route.startsWith(prefix) && !route.endsWith('/presence')
     && (localConfig || /^(bootstrap|sync|records|tickets|tickets-bulk|files|users|users-import|orgs|articles|export|cfg\/fields)(?:\/|$)/.test(operation));
   const externalMacro = operation === 'cfg/macros' && Array.isArray(body?.value)

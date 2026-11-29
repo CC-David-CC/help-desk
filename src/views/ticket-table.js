@@ -29,7 +29,7 @@ export const COLUMNS = {
   priority: { label: 'Priority', width: 100, sort: (t) => PRIORITY_RANK[t.priority] || 0 },
   type: { label: 'Type', width: 96, sort: (t) => t.type || '' },
   assignee: { label: 'Assignee', width: 170, sort: (t) => app.memberName(t.assignee).toLowerCase() },
-  group: { label: 'Group', width: 120, sort: (t) => groupName(t.group).toLowerCase() },
+  group: { label: 'Location', width: 120, sort: (t) => groupName(t.group).toLowerCase() },
   via: { label: 'Channel', width: 110, sort: (t) => t.via },
   satisfaction: { label: 'Satisfaction', width: 110, sort: (t) => t.csat?.score || '' },
 };
@@ -38,7 +38,7 @@ export const GROUPS = {
   status: { label: 'Status', key: (t) => t.status, title: (k) => STATUS_LABEL[k], order: (k) => STATUS_RANK[k] },
   priority: { label: 'Priority', key: (t) => t.priority || '', title: (k) => (k ? k[0].toUpperCase() + k.slice(1) : 'No priority'), order: (k) => -(PRIORITY_RANK[k] || 0) },
   assignee: { label: 'Assignee', key: (t) => t.assignee || '', title: (k) => (k ? app.memberName(k) : 'Unassigned'), order: (k) => (k ? app.memberName(k) : '￿') },
-  group: { label: 'Group', key: (t) => t.group || '', title: (k) => (k ? groupName(k) : 'No group'), order: (k) => (k ? groupName(k) : '￿') },
+  group: { label: 'Location', key: (t) => t.group || '', title: (k) => (k ? groupName(k) : 'No location'), order: (k) => (k ? groupName(k) : '￿') },
   type: { label: 'Type', key: (t) => t.type || '', title: (k) => TYPE_LABEL[k] || 'No type', order: (k) => k || '￿' },
   via: { label: 'Channel', key: (t) => t.via, title: (k) => CHANNEL_LABEL[k] || k, order: (k) => k },
 };

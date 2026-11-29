@@ -55,7 +55,7 @@ describe('admin shell', () => {
     document.body.append(main);
     mount(main, { sub: 'views', route: { path: ['admin', 'views'] } });
     const links = [...main.querySelectorAll('.admin-nav .side-link')].map((a) => a.textContent);
-    expect(links).toEqual(['Views', 'Macros']);
+    expect(links).toEqual(['Views', 'Locations', 'Macros']);
     expect(main.querySelector('[aria-current="page"]').textContent).toBe('Views');
   });
 });

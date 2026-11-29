@@ -18,6 +18,7 @@ import { SYSTEM_VIEWS, DEFAULT_COLUMNS, DEFAULT_SLA, inView, renderPlaceholders 
 import { PRIORITIES, PRIORITY_LABEL, FIELD_TYPES } from '../shared/model.js';
 import { escapeHtml, sanitizeHtml } from '../shared/html.js';
 import { app } from '../app.js';
+import { canonicalTimeZone } from '../shared/time-zone.js';
 import { COLUMNS, GROUPS } from './ticket-table.js';
 import { conditionBuilder, actionBuilder, placeholderButton, customFields, names } from './rules-builders.js';
 import {
@@ -543,6 +544,63 @@ function viewEditor(root, id) {
   return null;
 }
 
+/* ---------------------------------------------------------- locations */
+
+function locationsList(root) {
+  const items = h('ul.ar-list', { 'aria-label': 'Locations' });
+  root.append(
+    head('Locations', 'Set the reporting calendar for each office. Locations can be assigned to tickets and used in saved views.',
+      h('a.btn.btn-primary', { href: '#/admin/locations/new' }, icon('plus', { size: 15 }), 'New location')),
+    items,
+  );
+  for (const location of app.replica.cfg.groups || []) {
+    items.append(h('li.ar-item', h('a.ar-item-main', { href: `#/admin/locations/${location.id}` },
+      h('span.ar-item-icon', icon('building', { size: 16 })),
+      h('span.ar-item-text', h('span.ar-item-title', location.name, location.archived ? h('span.badge', 'Archived') : null),
+        h('span.ar-item-sub', location.timeZone || 'Browser time zone')))));
+  }
+}
+
+function locationEditor(root, id) {
+  const isNew = id === 'new';
+  const existing = (app.replica.cfg.groups || []).find((location) => location.id === id);
+  if (!isNew && !existing) {
+    root.append(emptyState({ glyph: 'building', title: 'This location could not be found', action: h('a.btn', { href: '#/admin/locations' }, 'Back to locations') }));
+    return;
+  }
+
+  const draft = existing ? { ...existing } : { id: newId(), name: '', timeZone: '', desc: '', archived: false };
+  const frame = editorFrame(root, {
+    backTo: '/admin/locations', backLabel: 'Locations', title: isNew ? 'New location' : draft.name, isNew,
+    getDraft: () => draft,
+    onSave: async () => {
+      const name = draft.name.trim();
+      const timeZone = canonicalTimeZone(draft.timeZone);
+      const others = (app.replica.cfg.groups || []).filter((location) => location.id !== draft.id);
+      if (!name) return 'Enter a location name.';
+      if (!timeZone) return 'Enter an IANA time zone, such as America/Los_Angeles or Asia/Tokyo.';
+      if (others.some((location) => location.name.toLowerCase() === name.toLowerCase())) return 'A location already has that name.';
+      const value = { ...draft, name, timeZone, desc: draft.desc.trim() };
+      const list = app.replica.cfg.groups || [];
+      const next = isNew ? [...list, value] : list.map((location) => location.id === id ? value : location);
+      if (await saveKind('groups', next, `Saved "${name}".`)) go('/admin/locations');
+      return null;
+    },
+  });
+  const name = textField('Location name', draft.name, { required: true, maxlength: 80, onInput: (value) => { draft.name = value; } });
+  const zone = textField('IANA time zone', draft.timeZone, { required: true, maxlength: 80, placeholder: 'Asia/Tokyo',
+    hint: 'Used for report dates and hours at this location.', onInput: (value) => { draft.timeZone = value; } });
+  const notes = textField('Description', draft.desc, { maxlength: 300, onInput: (value) => { draft.desc = value; } });
+  frame.body.append(editorSection('Details', null, h('div.ar-grid-2', name.el, zone.el), notes.el));
+  if (!isNew) {
+    frame.body.append(editorSection('Availability', null,
+      activeRow(!draft.archived, (active) => { draft.archived = !active; frame.refresh(); }, 'Accept new assignments',
+        'Archived locations remain visible in reports and on existing tickets.')));
+  }
+  frame.ready();
+  if (isNew) name.input.focus();
+}
+
 /* ----------------------------------------------------------- triggers */
 
 function triggersList(root) {
@@ -919,6 +977,7 @@ function slaSection(root) {
 /* ------------------------------------------------------------ routing */
 
 const SECTIONS = {
+  locations: { list: locationsList, editor: locationEditor },
   macros: { list: macrosList, editor: macroEditor },
   views: { list: viewsList, editor: viewEditor },
   triggers: { list: triggersList, editor: triggerEditor },

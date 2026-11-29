@@ -1,94 +1,104 @@
 /**
  * Report metrics, computed from the local copy in one pass over the tickets.
- * Everything here is pure: tickets and options in, numbers out. Days and
- * hours are in the viewer's local time, which is what a team reading a
- * report expects ("Monday" means their Monday).
+ * Everything here is pure: tickets and options in, numbers out. Dates and
+ * hours use the selected location's calendar. Elapsed durations use instants.
  */
 import { DEFAULT_SLA } from '../shared/rules.js';
+import { reportClock } from '../shared/time-zone.js';
 
 const DAY = 86400000;
+const MAX_REPORT_DAYS = 366;
 const UNSOLVED = new Set(['new', 'open', 'pending', 'hold']);
 export const BACKLOG_STATUSES = ['new', 'open', 'pending', 'hold'];
 export const CHANNELS = ['web', 'portal', 'email', 'phone', 'chat', 'api'];
 export const PRIORITY_KEYS = ['urgent', 'high', 'normal', 'low', 'none'];
 
 /** Midnight (local) of the day containing `ts`. */
-export function startOfDay(ts) {
+export function startOfDay(ts, utc = false) {
   const d = new Date(ts);
-  d.setHours(0, 0, 0, 0);
+  if (utc) d.setUTCHours(0, 0, 0, 0);
+  else d.setHours(0, 0, 0, 0);
   return d.getTime();
 }
 
 /** Midnight (local) `n` calendar days after the day of `ts` (DST safe). */
-export function addDays(ts, n) {
-  const d = new Date(startOfDay(ts));
-  d.setDate(d.getDate() + n);
+export function addDays(ts, n, utc = false) {
+  const d = new Date(startOfDay(ts, utc));
+  if (utc) d.setUTCDate(d.getUTCDate() + n);
+  else d.setDate(d.getDate() + n);
   return d.getTime();
 }
 
 /** Monday (local) of the week containing `ts`. */
-export function startOfWeek(ts) {
-  const d = new Date(startOfDay(ts));
-  const dow = (d.getDay() + 6) % 7;
-  d.setDate(d.getDate() - dow);
-  return d.getTime();
+export function startOfWeek(ts, utc = false) {
+  const d = new Date(ts);
+  const dow = ((utc ? d.getUTCDay() : d.getDay()) + 6) % 7;
+  return addDays(ts, -dow, utc);
 }
 
-export function dayKey(ts) {
+export function dayKey(ts, utc = false) {
   const d = new Date(ts);
+  if (utc) return d.toISOString().slice(0, 10);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 /** Number of local calendar days in [from, to). */
-export function daysBetween(from, to) {
+export function daysBetween(from, to, utc = false) {
   let n = 0;
-  for (let t = startOfDay(from); t < to; t = addDays(t, 1)) n++;
+  for (let t = startOfDay(from, utc); t < to; t = addDays(t, 1, utc)) n++;
   return n;
 }
 
 /**
- * Resolve a range preset to [from, to) in local time. `to` is the start of
+ * Resolve a range preset to [from, to) on the report calendar. An explicit
+ * time zone uses encoded civil dates. Project event timestamps with reportClock. `to` is the start of
  * tomorrow so today is included. The previous period has the same number of
  * days and ends where this one starts.
  */
-export function resolveRange(preset, now = Date.now(), custom = {}) {
-  const tomorrow = addDays(now, 1);
+export function resolveRange(preset, now = Date.now(), custom = {}, timeZone = null) {
+  const utc = !!timeZone;
+  now = reportClock(now, timeZone);
+  const tomorrow = addDays(now, 1, utc);
   let from;
   let to = tomorrow;
   switch (preset) {
     case '7d':
-      from = addDays(now, -6);
+      from = addDays(now, -6, utc);
       break;
     case '90d':
-      from = addDays(now, -89);
+      from = addDays(now, -89, utc);
       break;
     case 'month': {
-      const d = new Date(startOfDay(now));
-      d.setDate(1);
+      const d = new Date(startOfDay(now, utc));
+      if (utc) d.setUTCDate(1);
+      else d.setDate(1);
       from = d.getTime();
       break;
     }
     case 'custom': {
-      const a = parseDay(custom.from);
-      const b = parseDay(custom.to);
+      const a = parseDay(custom.from, utc);
+      const b = parseDay(custom.to, utc);
       if (a !== null && b !== null) {
         from = Math.min(a, b);
-        to = addDays(Math.max(a, b), 1);
-      } else from = addDays(now, -29);
+        to = addDays(Math.max(a, b), 1, utc);
+      } else from = addDays(now, -29, utc);
       break;
     }
     default:
-      from = addDays(now, -29);
+      from = addDays(now, -29, utc);
   }
-  const days = daysBetween(from, to);
-  return { from, to, days, prevFrom: addDays(from, -days), prevTo: from };
+  const earliest = addDays(to, -MAX_REPORT_DAYS, utc);
+  const limited = from < earliest;
+  if (limited) from = earliest;
+  const days = daysBetween(from, to, utc);
+  return { from, to, days, prevFrom: addDays(from, -days, utc), prevTo: from, timeZone, limited };
 }
 
 /** 'YYYY-MM-DD' to local midnight, or null. */
-export function parseDay(s) {
+export function parseDay(s, utc = false) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
   if (!m) return null;
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const d = utc ? new Date(`${m[0]}T00:00:00Z`) : new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   return Number.isNaN(d.getTime()) ? null : d.getTime();
 }
 
@@ -177,22 +187,23 @@ function agentRow(uuid) {
 
 /**
  * Compute every report number for a range and the period before it.
- * opts: { from, to, prevFrom, prevTo, filters, sla, now }
+ * opts: { from, to, prevFrom, prevTo, timeZone, filters, sla }
  */
 export function computeReport(tickets, opts) {
-  const { from, to, prevFrom, prevTo, filters = {}, sla = null } = opts;
+  const { from, to, prevFrom, prevTo, timeZone, filters = {}, sla = null } = opts;
+  const utc = !!timeZone;
   const cur = emptyPeriod();
   const prev = emptyPeriod();
-  const dayCount = daysBetween(from, to);
+  const dayCount = daysBetween(from, to, utc);
   const dayIndex = new Map();
   const daily = [];
-  for (let i = 0, t = startOfDay(from); i < dayCount; i++, t = addDays(t, 1)) {
-    dayIndex.set(dayKey(t), i);
+  for (let i = 0, t = startOfDay(from, utc); i < dayCount; i++, t = addDays(t, 1, utc)) {
+    dayIndex.set(dayKey(t, utc), i);
     daily.push({ day: t, created: 0, solved: 0 });
   }
   const weekIndex = new Map();
   const weekly = [];
-  for (let w = startOfWeek(from); w < to; w = addDays(w, 7)) {
+  for (let w = startOfWeek(from, utc); w < to; w = addDays(w, 7, utc)) {
     weekIndex.set(w, weekly.length);
     weekly.push({ week: w, good: 0, bad: 0 });
   }
@@ -213,23 +224,27 @@ export function computeReport(tickets, opts) {
   for (const t of tickets) {
     if (!included(t, filters)) continue;
     const solvedAt = t.solvedAt && (t.status === 'solved' || t.status === 'closed') ? t.solvedAt : null;
+    const createdClock = reportClock(t.createdAt, timeZone);
+    const solvedClock = reportClock(solvedAt, timeZone);
+    const ratedClock = reportClock(t.csat?.at, timeZone);
     if (UNSOLVED.has(t.status)) {
       backlog[t.status]++;
       if (t.assignee) agent(t.assignee).open++;
     }
     for (const [period, test, isCur] of [[cur, inCur, true], [prev, inPrev, false]]) {
-      if (test(t.createdAt)) {
+      if (test(createdClock)) {
         period.created++;
         if (firstReplyTime(t) !== null) period.firstReply.push(firstReplyTime(t));
         if (isCur) {
-          const di = dayIndex.get(dayKey(t.createdAt));
+          const di = dayIndex.get(dayKey(createdClock, utc));
           if (di !== undefined) daily[di].created++;
           byChannel[t.via] = (byChannel[t.via] || 0) + 1;
           byPriority[t.priority || 'none']++;
           const g = t.group || '';
           byGroup[g] = (byGroup[g] || 0) + 1;
-          const d = new Date(t.createdAt);
-          heat[(d.getDay() + 6) % 7][d.getHours()]++;
+          const d = new Date(createdClock);
+          const weekday = utc ? d.getUTCDay() : d.getDay();
+          heat[(weekday + 6) % 7][utc ? d.getUTCHours() : d.getHours()]++;
           for (const tag of t.tags || []) tags.set(tag, (tags.get(tag) || 0) + 1);
           if (t.assignee) {
             const a = agent(t.assignee);
@@ -238,7 +253,7 @@ export function computeReport(tickets, opts) {
           }
         }
       }
-      if (solvedAt && test(solvedAt)) {
+      if (solvedAt && test(solvedClock)) {
         period.solved++;
         period.resolution.push(Math.max(0, solvedAt - t.createdAt));
         if (t.firstReplyAt) {
@@ -251,7 +266,7 @@ export function computeReport(tickets, opts) {
           if (firstReplyTime(t) !== null && firstReplyTime(t) <= target) period.slaMet++;
         }
         if (isCur) {
-          const di = dayIndex.get(dayKey(solvedAt));
+          const di = dayIndex.get(dayKey(solvedClock, utc));
           if (di !== undefined) daily[di].solved++;
           if (t.assignee) {
             const a = agent(t.assignee);
@@ -260,12 +275,12 @@ export function computeReport(tickets, opts) {
           }
         }
       }
-      if (t.csat?.at && test(t.csat.at)) {
+      if (t.csat?.at && test(ratedClock)) {
         const good = t.csat.score === 'good';
         if (good) period.good++;
         else period.bad++;
         if (isCur) {
-          const wi = weekIndex.get(startOfWeek(t.csat.at));
+          const wi = weekIndex.get(startOfWeek(ratedClock, utc));
           if (wi !== undefined) weekly[wi][good ? 'good' : 'bad']++;
           if (t.assignee) agent(t.assignee)[good ? 'good' : 'bad']++;
         }

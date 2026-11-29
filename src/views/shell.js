@@ -59,7 +59,7 @@ function resolve(route) {
     case 'reports':
       return { view: 'reports', nav: 'reports', sub: b || null };
     case 'admin':
-      if (!b || b === 'views' || b === 'macros') return { view: 'admin', nav: null, sub: b };
+      if (!b || ['views', 'macros', 'locations'].includes(b)) return { view: 'admin', nav: null, sub: b };
       return { view: 'home', nav: 'home' };
     case 'search':
       return { view: 'search', nav: null };

@@ -2,6 +2,7 @@ import '../src/styles/tokens.css';
 import '../src/styles/base.css';
 import '../src/styles/app.css';
 import { MemoryKV } from '../src/server/memory-kv.js';
+import { validateConfig } from '../src/server/config.js';
 import { deskKeys } from '../src/shared/keys.js';
 import { app } from '../src/app.js';
 import { mountShell } from '../src/views/shell.js';
@@ -51,6 +52,8 @@ window.prepareWebOSProject = async (doc, identity, codec) => {
   const member=members[meta.owner];
   await kv.set(keys.members,{[actor.uuid]:{...member,uuid:actor.uuid,username:actor.username,name:actor.username}});
   await kv.set(keys.meta,{...meta,owner:actor.uuid,appUrl:null,server:null,email:{enabled:false},portal:{...meta.portal,enabled:false},csat:{enabled:false}});
+  const groups = await kv.get(keys.cfg('groups'));
+  await kv.set(keys.cfg('groups'), validateConfig('groups', groups));
   const macros = await kv.get(keys.cfg('macros'));
   if (Array.isArray(macros)) {
     await kv.set(keys.cfg('macros'), macros.map((macro) => ({

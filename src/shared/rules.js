@@ -14,7 +14,7 @@ export const CONDITION_FIELDS = {
   priority: { label: 'Priority', ops: ['is', 'is_not', 'less_than', 'greater_than'] },
   type: { label: 'Type', ops: ['is', 'is_not'] },
   assignee: { label: 'Assignee', ops: ['is', 'is_not', 'changed'] },
-  group: { label: 'Group', ops: ['is', 'is_not'] },
+  group: { label: 'Location', ops: ['is', 'is_not'] },
   requester: { label: 'Requester', ops: ['is', 'is_not'] },
   organization: { label: 'Organization', ops: ['is', 'is_not'] },
   channel: { label: 'Channel', ops: ['is', 'is_not'] },

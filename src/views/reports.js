@@ -12,9 +12,10 @@ import { toast } from '../ui/toast.js';
 import { relTime } from '../ui/format.js';
 import { STATUS_LABEL, PRIORITY_LABEL, CHANNEL_LABEL } from '../shared/model.js';
 import {
-  computeReport, resolveRange, articleStats, delta, toCsv, BACKLOG_STATUSES, PRIORITY_KEYS, dayKey,
+  computeReport, resolveRange, articleStats, delta, toCsv, BACKLOG_STATUSES, PRIORITY_KEYS, dayKey, included,
 } from '../client/metrics.js';
 import { app } from '../app.js';
+import { reportClock } from '../shared/time-zone.js';
 
 const STATE_KEY = 'help-desk:reports';
 const SECTIONS = [
@@ -35,9 +36,9 @@ const PRIORITY_COLOR = { urgent: '--pri-urgent', high: '--pri-high', normal: '--
 
 const nf = new Intl.NumberFormat();
 const pctFmt = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 0 });
-const dayFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
-const dayLongFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-const rangeFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const dayFmt = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', month: 'short', day: 'numeric' });
+const dayLongFmt = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' });
+const rangeFmt = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
 
 /** 45m, 3h 20m, 2d 4h */
 export function formatDuration(ms) {
@@ -66,6 +67,11 @@ function loadState() {
 export function mount(main, ctx) {
   const section = SECTIONS.some(([k]) => k === ctx.sub) ? ctx.sub : 'overview';
   const state = loadState();
+  const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const locations = () => app.replica.cfg.groups || [];
+  const location = () => locations().find((entry) => entry.id === state.group);
+  const zone = () => location()?.timeZone || browserZone;
+  if (state.group && !location()) state.group = null;
   let charts = [];
   let report = null;
   let range = null;
@@ -103,21 +109,22 @@ export function mount(main, ctx) {
     if (state.range === 'custom') {
       const fromId = uid('from');
       const toId = uid('to');
-      const today = dayKey(Date.now());
+      const today = dayKey(reportClock(Date.now(), zone()), true);
       const mk = (id, key, label) => h('div.report-date', h('label.field-label', { for: id }, label), h(`input#${id}.input`, {
         type: 'date', value: state[key] || '', max: today,
         onchange: (e) => { state[key] = e.target.value; refresh(); },
       }));
       toolbar.append(h('div.report-dates', mk(fromId, 'from', 'From'), mk(toId, 'to', 'To')));
     }
-    const groups = app.replica.cfg.groups || [];
     const filter = (key, label, options) => {
       const id = uid(key);
       return h('div.report-filter', h('label.sr-only', { for: id }, label),
         selectField({ id, value: state[key], label, options: [{ value: null, label: `All ${label.toLowerCase()}` }, ...options], onChange: (v) => { state[key] = v; refresh(); paintToolbar(); } }));
     };
     toolbar.append(
-      filter('group', 'Groups', groups.map((g) => ({ value: g.id, label: g.name }))),
+      filter('group', 'Locations', locations().map((entry) => ({
+        value: entry.id, label: entry.name, desc: entry.archived ? 'Archived' : entry.timeZone,
+      }))),
       filter('agent', 'Agents', app.replica.agents({ includeInactive: true }).map((a) => ({ value: a.uuid, label: a.name }))),
       filter('channel', 'Channels', Object.entries(CHANNEL_LABEL).map(([value, label]) => ({ value, label }))),
       filter('priority', 'Priorities', [...PRIORITY_KEYS.filter((p) => p !== 'none').map((p) => ({ value: p, label: PRIORITY_LABEL[p] })), { value: 'none', label: 'No priority' }]),
@@ -129,10 +136,10 @@ export function mount(main, ctx) {
 
   /* ----------------------------------------------------------- compute */
   function compute() {
-    range = resolveRange(state.range, Date.now(), { from: state.from, to: state.to });
+    range = resolveRange(state.range, Date.now(), { from: state.from, to: state.to }, zone());
     report = computeReport(app.replica.tickets.values(), {
       ...range,
-      filters: { group: state.group, agent: state.agent, channel: state.channel, priority: state.priority },
+      filters: state,
       sla: app.replica.cfg.sla,
     });
     const last = range.to - 1;
@@ -140,7 +147,9 @@ export function mount(main, ctx) {
       rangeText.textContent = 'Help center article views and votes, all time';
       return;
     }
-    rangeText.textContent = `${rangeFmt.format(range.from)} to ${rangeFmt.format(last)}, compared with the ${range.days} days before`;
+    const scope = location()?.name || 'All locations';
+    const dates = `${rangeFmt.format(range.from)} to ${rangeFmt.format(last)}`;
+    rangeText.textContent = `${scope} · ${zone()} · ${dates} · compared with the prior ${range.days} days${range.limited ? ' · limited to the last 366 days of the selection' : ''}`;
   }
 
   function destroyCharts() {
@@ -253,14 +262,15 @@ export function mount(main, ctx) {
 
   function heatChart() {
     const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-    const hours = Array.from({ length: 24 }, (_, i) => new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).format(new Date(2020, 0, 1, i)));
+    const hourFormat = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', hour: 'numeric' });
+    const hours = Array.from({ length: 24 }, (_, i) => hourFormat.format(Date.UTC(2020, 0, 1, i)));
     let best = [0, 0];
     report.heat.forEach((row, r) => row.forEach((v, c) => { if (v > report.heat[best[0]][best[1]]) best = [r, c]; }));
     const busiest = report.heat[best[0]][best[1]];
     return chart({
       kind: 'heatmap',
       title: 'Busiest hours',
-      subtitle: 'New tickets by day and hour, in your time zone',
+      subtitle: `New tickets by day and hour · ${range.timeZone}`,
       rows: days,
       cols: hours,
       values: report.heat,
@@ -361,8 +371,11 @@ export function mount(main, ctx) {
   }
 
   function recentRatings() {
-    const list = app.replica.ticketsFor((t) => t.csat?.at && t.csat.at >= range.from && t.csat.at < range.to && !t.deleted && !t.spam
-      && (!state.group || t.group === state.group) && (!state.agent || t.assignee === state.agent) && (!state.channel || t.via === state.channel) && (!state.priority || (t.priority || 'none') === state.priority))
+    const list = app.replica.ticketsFor((t) => {
+      if (!t.csat?.at || !included(t, state)) return false;
+      const at = reportClock(t.csat.at, range.timeZone);
+      return at >= range.from && at < range.to;
+    })
       .sort((a, b) => b.csat.at - a.csat.at).slice(0, 25);
     if (!list.length) return h('p.report-empty', 'No ratings in this period.');
     return h('ul.ratings', list.map((t) => h('li', h('a.rating', { href: `#/tickets/${t.id}` },
@@ -448,9 +461,12 @@ export function mount(main, ctx) {
     }
     const c = report.current;
     const p = report.previous;
+    const from = dayKey(range.from, true);
+    const to = dayKey(range.to - 1, true);
     const rows = [
       ['Report', 'Help desk', app.replica.meta?.name || ''],
-      ['From', dayKey(range.from)], ['To', dayKey(range.to - 1)],
+      ['Location', location()?.name || 'All locations'], ['Time zone', range.timeZone],
+      ['From', from], ['To', to],
       [],
       ['Metric', 'This period', 'Previous period'],
       ['Tickets created', c.created, p.created],
@@ -463,7 +479,7 @@ export function mount(main, ctx) {
       ['First reply SLA met', ratioCell(c.slaRate), ratioCell(p.slaRate)],
       [],
       ['Day', 'Created', 'Solved'],
-      ...report.daily.map((d) => [dayKey(d.day), d.created, d.solved]),
+      ...report.daily.map((d) => [dayKey(d.day, true), d.created, d.solved]),
       [],
       ['Status', 'Unsolved now'],
       ...BACKLOG_STATUSES.map((s) => [STATUS_LABEL[s], report.backlog[s]]),
@@ -480,7 +496,7 @@ export function mount(main, ctx) {
       ['Tag', 'Tickets'],
       ...report.tags.map((t) => [t.tag, t.count]),
     ];
-    download(toCsv(rows), `help-desk-report-${dayKey(range.from)}-to-${dayKey(range.to - 1)}.csv`);
+    download(toCsv(rows), `help-desk-report-${from}-to-${to}.csv`);
   }
 
   /** Save CSV text as a file; the byte order mark helps spreadsheets read UTF-8. */

@@ -143,7 +143,9 @@ export function cleanPatch(patch, { members, cfg, ticket }) {
   }
   if ('group' in patch) {
     const g = patch.group || null;
-    if (g && !(cfg.groups || []).some((x) => x.id === g)) throw new ValidationError('That group no longer exists', 'group');
+    const location = (cfg.groups || []).find((x) => x.id === g);
+    if (g && !location) throw new ValidationError('That location no longer exists', 'group');
+    if (location?.archived && g !== ticket?.group) throw new ValidationError('Restore this location before assigning tickets to it', 'group');
     out.group = g;
   }
   if ('tags' in patch) out.tags = normTags(patch.tags);
