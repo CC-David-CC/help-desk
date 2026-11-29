@@ -363,7 +363,7 @@ export function mount(main, { id }) {
   function pickMacro(anchor) {
     const macros = (app.replica.cfg.macros || []).filter((m) => m.active !== false);
     if (!macros.length) {
-      toast(app.isAdmin ? 'There are no macros yet. Create them in Admin.' : 'There are no macros yet.');
+      toast(app.isAdmin ? 'There are no macros yet. Create one in Desk settings.' : 'There are no macros yet.');
       return;
     }
     openPicker(anchor, {

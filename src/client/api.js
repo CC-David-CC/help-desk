@@ -69,9 +69,13 @@ export async function request(server, method, path, { body = null, raw = null, h
   const create = !project.desk && route === '/api/desks' && method === 'POST';
   const prefix = '/api/d/' + project.desk + '/';
   const operation = route.slice(prefix.length);
+  const localConfig = method === 'PUT' && ['cfg/views', 'cfg/macros'].includes(operation);
   const available = route.startsWith(prefix) && !route.endsWith('/presence')
-    && /^(bootstrap|sync|records|tickets|tickets-bulk|files|users|users-import|orgs|articles|export|cfg\/fields)(?:\/|$)/.test(operation);
-  if (server !== LOCAL || (!create && !available) || body?.comment?.public || body?.public) {
+    && (localConfig || /^(bootstrap|sync|records|tickets|tickets-bulk|files|users|users-import|orgs|articles|export|cfg\/fields)(?:\/|$)/.test(operation));
+  const externalMacro = operation === 'cfg/macros' && Array.isArray(body?.value)
+    && body.value.some((macro) => (macro?.comment && macro.comment.public !== false)
+      || (Array.isArray(macro?.actions) && macro.actions.some((action) => ['notify_requester', 'notify_email'].includes(action?.field))));
+  if (server !== LOCAL || (!create && !available) || body?.comment?.public || body?.public || externalMacro) {
     throw new ApiError(403, { message: 'Only local desk editing is available.' });
   }
   const result = await callLocal(method, path, { body, raw, headers });

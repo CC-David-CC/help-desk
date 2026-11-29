@@ -28,6 +28,7 @@ const VIEWS = {
   kb: () => import('./kb.js'),
   reports: () => import('./reports.js'),
   search: () => import('./search.js'),
+  admin: () => import('./admin.js'),
 };
 
 const NAV = [
@@ -57,6 +58,9 @@ function resolve(route) {
       return { view: 'kb', nav: 'kb', sub: route.path.slice(1) };
     case 'reports':
       return { view: 'reports', nav: 'reports', sub: b || null };
+    case 'admin':
+      if (!b || b === 'views' || b === 'macros') return { view: 'admin', nav: null, sub: b };
+      return { view: 'home', nav: 'home' };
     case 'search':
       return { view: 'search', nav: null };
     default:
@@ -188,6 +192,7 @@ export function mountShell(root) {
     const items = [
       { heading: `${me?.name || ''}${me?.role ? ` · ${me.role === 'owner' ? 'Owner' : me.role === 'admin' ? 'Administrator' : 'Agent'}` : ''}` },
       { separator: true },
+      ...(app.isAdmin ? [{ label: 'Desk settings', icon: 'settings', run: () => go('/admin') }, { separator: true }] : []),
       { heading: 'Appearance' },
       { label: 'System', icon: 'monitor', checked: theme === 'system', run: () => applyTheme('system') },
       { label: 'Light', icon: 'sun', checked: theme === 'light', run: () => applyTheme('light') },

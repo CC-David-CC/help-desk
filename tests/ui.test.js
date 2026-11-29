@@ -99,6 +99,13 @@ describe('agent workspace', () => {
     })).rejects.toMatchObject({ status: 403 });
   });
 
+  it('rejects public macros, email actions and unrelated settings through the local client', async () => {
+    const macro = { id: 'private-note', title: 'Follow-up', actions: [], comment: { html: '<p>Queued</p>', public: false } };
+    await expect(app.api.put('/cfg/macros', { value: [{ ...macro, comment: { ...macro.comment, public: true } }] })).rejects.toMatchObject({ status: 403 });
+    await expect(app.api.put('/cfg/macros', { value: [{ ...macro, actions: [{ field: 'notify_requester' }] }] })).rejects.toMatchObject({ status: 403 });
+    await expect(app.api.put('/cfg/triggers', { value: [] })).rejects.toMatchObject({ status: 403 });
+  });
+
   it('records internal notes as private', async () => {
     const t = [...app.replica.tickets.values()].find((x) => x.subject === 'Refund please');
     await go(`#/tickets/${t.id}`);

@@ -211,7 +211,7 @@ function notAdmin(root) {
 
 function macroSummary(m) {
   const acts = describeActions(m.actions, names(), customFields());
-  if (m.comment?.html) acts.push(m.comment.public ? 'Adds a public reply' : 'Adds an internal note');
+  if (m.comment?.html) acts.push('Adds an internal note');
   return acts.join(' · ') || 'Does nothing yet';
 }
 
@@ -221,7 +221,7 @@ function macrosList(root) {
   const items = h('ul.ar-list', { 'aria-label': 'Macros' });
   const count = h('p.ar-count');
   root.append(
-    head('Macros', 'Saved replies and actions that agents apply to a ticket in one step. Use placeholders to personalize the text.',
+    head('Macros', 'Apply saved internal notes and ticket changes in one step.',
       h('a.btn.btn-primary', { href: '#/admin/macros/new' }, icon('plus', { size: 15 }), 'New macro')),
     h('div.ar-toolbar', searchBox('Search macros', (v) => { q = v; paint(); })),
     items, count,
@@ -232,14 +232,14 @@ function macrosList(root) {
     const shown = all.filter((m) => !q || `${m.title} ${m.desc || ''}`.toLowerCase().includes(q));
     count.textContent = all.length ? `${shown.length} of ${all.length} macros` : '';
     if (!all.length) {
-      items.append(h('li', emptyState({ glyph: 'zap', title: 'No macros yet', text: 'Create a macro for replies you send often, like asking for details or closing a solved request.', action: h('a.btn.btn-primary', { href: '#/admin/macros/new' }, 'Create a macro') })));
+      items.append(h('li', emptyState({ glyph: 'zap', title: 'No macros yet', text: 'Create a macro for repeated ticket changes and internal notes.', action: h('a.btn.btn-primary', { href: '#/admin/macros/new' }, 'Create a macro') })));
       return;
     }
     if (!shown.length) items.append(h('li.ar-none', 'No macros match your search.'));
     for (const m of shown) {
       items.append(h(`li.ar-item${m.active === false ? '.inactive' : ''}`,
         h('a.ar-item-main', { href: `#/admin/macros/${m.id}` },
-          h('span.ar-item-icon', icon(m.comment?.html ? (m.comment.public ? 'reply' : 'lock') : 'zap', { size: 16 })),
+          h('span.ar-item-icon', icon(m.comment?.html ? 'lock' : 'zap', { size: 16 })),
           h('span.ar-item-text', h('span.ar-item-title', m.title, m.active === false ? h('span.badge', 'Inactive') : null), h('span.ar-item-sub', m.desc || macroSummary(m)))),
         switchInput({ checked: m.active !== false, label: `${m.title} active`, onChange: (on) => editList('macros', (l) => l.map((x) => (x.id === m.id ? { ...x, active: on } : x)), on ? `"${m.title}" is active.` : `"${m.title}" is turned off.`) }),
         moreButton(`Actions for ${m.title}`, () => [
@@ -276,7 +276,7 @@ function sampleData() {
     requester,
     agent: app.me || { name: 'You' },
     desk: app.replica.meta || { name: 'Help desk' },
-    link: app.helpCenterUrl() ? `${app.helpCenterUrl()}/requests/${t?.id || 1042}` : 'https://help.example.com/requests/1042',
+    link: '',
   };
 }
 
@@ -289,9 +289,7 @@ function macroEditor(root, id) {
   }
   const original = existing ? clone(existing) : { id: newId(), title: '', desc: '', active: true, actions: [], comment: null };
   const draft = clone(original);
-  // Most macros are replies, so a new one starts with the comment on.
   let commentOn = isNew || !!draft.comment?.html;
-  let commentPublic = draft.comment ? draft.comment.public !== false : true;
 
   const frame = editorFrame(root, {
     backTo: '/admin/macros', backLabel: 'Macros', title: isNew ? 'New macro' : original.title, isNew,
@@ -311,7 +309,7 @@ function macroEditor(root, id) {
 
   function current() {
     const html = commentOn ? editor.getHtml() : '';
-    return { ...draft, title: draft.title.trim(), desc: (draft.desc || '').trim(), comment: html ? { html, public: commentPublic } : null };
+    return { ...draft, title: draft.title.trim(), desc: (draft.desc || '').trim(), comment: html ? { html, public: false } : null };
   }
 
   const title = textField('Title', draft.title, { onInput: (v) => { draft.title = v; }, placeholder: 'Ask for more details', required: true });
@@ -324,20 +322,13 @@ function macroEditor(root, id) {
   if (draft.comment?.html) editor.setHtml(draft.comment.html);
   const insertPh = placeholderButton(() => null, { onInsert: (code) => editor.insertHtml(escapeHtml(code)) });
 
-  const modeName = uid('mode');
-  const modeGroup = h('div.ar-segment', { role: 'radiogroup', 'aria-label': 'Comment type' },
-    [['public', 'reply', 'Public reply'], ['internal', 'lock', 'Internal note']].map(([v, ic, label]) => {
-      const rid = uid('r');
-      return h('label.ar-seg', { for: rid },
-        h(`input#${rid}`, { type: 'radio', name: modeName, value: v, checked: (v === 'public') === commentPublic, onchange: () => { commentPublic = v === 'public'; commentWrap.classList.toggle('internal', !commentPublic); frame.refresh(); } }),
-        icon(ic, { size: 14 }), label);
-    }));
-  const commentWrap = h(`div.ar-comment${commentPublic ? '' : '.internal'}`, h('div.ar-comment-tools', modeGroup, h('span.spacer'), insertPh), editor.el);
+  const commentWrap = h('div.ar-comment.internal',
+    h('div.ar-comment-tools', icon('lock', { size: 14 }), h('span', 'Internal note'), h('span.spacer'), insertPh), editor.el);
   const previewCard = h('aside.ar-preview', { 'aria-label': 'Preview' }, h('div.ar-preview-head', icon('eye', { size: 14 }), 'Preview with a sample ticket'), preview);
   const commentBody = h('div.ar-comment-grid', commentWrap, previewCard);
   const commentSwitchId = uid('csw');
   const commentToggle = h('div.ar-toggle-row',
-    h('div', h('label.field-label', { for: commentSwitchId }, 'Add a comment'), h('p.field-hint', 'Inserted into the reply box, where the agent can edit it before sending.')),
+    h('div', h('label.field-label', { for: commentSwitchId }, 'Add a comment'), h('p.field-hint', 'The note stays in this workspace and can be edited before the ticket is saved.')),
     switchInput({ id: commentSwitchId, checked: commentOn, label: 'Add a comment', onChange: (on) => { commentOn = on; commentBody.hidden = !on; frame.refresh(); if (on) editor.focus(); } }));
   commentBody.hidden = !commentOn;
 
@@ -373,12 +364,12 @@ function viewCount(view) {
 function viewsList(root) {
   const list = () => app.replica.cfg.views || [];
   const sys = h('ul.ar-list', { 'aria-label': 'Built-in views' });
-  const shared = h('ul.ar-list', { 'aria-label': 'Shared views' });
+  const shared = h('ul.ar-list', { 'aria-label': 'Saved views' });
   root.append(
-    head('Views', 'Saved ticket lists every agent sees in Views. Views update as tickets change.',
+    head('Views', 'Save ticket queues for this project. Each queue updates as its tickets change.',
       h('a.btn.btn-primary', { href: '#/admin/views/new' }, icon('plus', { size: 15 }), 'New view')),
-    h('h2.ar-subhead', 'Shared views'), shared,
-    h('h2.ar-subhead', 'Built in', h('span.ar-subhead-note', 'Always available. Create a shared view to customize one.')), sys,
+    h('h2.ar-subhead', 'Saved views'), shared,
+    h('h2.ar-subhead', 'Built in', h('span.ar-subhead-note', 'Always available. Copy a built-in view to customize it.')), sys,
   );
   function paint() {
     clear(sys);
@@ -391,12 +382,12 @@ function viewsList(root) {
         h('span.ar-item-count', { title: 'Tickets in this view now' }, String(viewCount(v))),
         moreButton(`Actions for ${v.title}`, () => [
           { label: 'Open view', icon: 'external-link', run: () => go(`/views/${v.id}`) },
-          { label: 'Copy as a shared view', icon: 'copy', run: () => duplicate({ ...v, columns: DEFAULT_COLUMNS, active: true, groupBy: null }) },
+          { label: 'Copy as a saved view', icon: 'copy', run: () => duplicate({ ...v, columns: DEFAULT_COLUMNS, active: true, groupBy: null }) },
         ])));
     }
     const views = list();
     if (!views.length) {
-      shared.append(h('li', emptyState({ glyph: 'inbox', title: 'No shared views yet', text: 'Create views for your team, like urgent tickets, a queue per group, or tickets waiting on a third party.', action: h('a.btn.btn-primary', { href: '#/admin/views/new' }, 'Create a view') })));
+      shared.append(h('li', emptyState({ glyph: 'inbox', title: 'No saved views yet', text: 'Create queues for work such as urgent requests and tickets waiting for a response.', action: h('a.btn.btn-primary', { href: '#/admin/views/new' }, 'Create a view') })));
     }
     views.forEach((v, i) => {
       shared.append(h(`li.ar-item${v.active === false ? '.inactive' : ''}`,
@@ -421,7 +412,7 @@ function viewsList(root) {
     if (await editList('views', (l) => [...l, copy], `Created "${copy.title}".`)) go(`/admin/views/${copy.id}`);
   }
   async function remove(v) {
-    const ok = await confirmDialog({ title: `Delete "${v.title}"?`, message: 'The view disappears for every agent. Tickets are not affected.', confirmLabel: 'Delete view', danger: true });
+    const ok = await confirmDialog({ title: `Delete "${v.title}"?`, message: 'This removes the saved queue from the project and keeps its tickets.', confirmLabel: 'Delete view', danger: true });
     if (!ok) return;
     const before = clone(list());
     await editList('views', (l) => l.filter((x) => x.id !== v.id), `Deleted "${v.title}".`, { undo: before });

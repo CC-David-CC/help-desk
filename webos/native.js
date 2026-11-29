@@ -51,6 +51,15 @@ window.prepareWebOSProject = async (doc, identity, codec) => {
   const member=members[meta.owner];
   await kv.set(keys.members,{[actor.uuid]:{...member,uuid:actor.uuid,username:actor.username,name:actor.username}});
   await kv.set(keys.meta,{...meta,owner:actor.uuid,appUrl:null,server:null,email:{enabled:false},portal:{...meta.portal,enabled:false},csat:{enabled:false}});
+  const macros = await kv.get(keys.cfg('macros'));
+  if (Array.isArray(macros)) {
+    await kv.set(keys.cfg('macros'), macros.map((macro) => ({
+      ...macro,
+      actions: (Array.isArray(macro?.actions) ? macro.actions : []).filter((action) =>
+        action && !['notify_requester', 'notify_email'].includes(action.field)),
+      comment: macro?.comment ? { ...macro.comment, public: false } : null,
+    })));
+  }
   await app.openDesk('local',desk);
   return {
     activate(change){

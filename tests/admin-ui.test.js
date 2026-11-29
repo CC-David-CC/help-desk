@@ -45,18 +45,18 @@ describe('admin shell', () => {
     const { mount } = await import('../src/views/admin.js');
     const main = document.createElement('main');
     document.body.append(main);
-    mount(main, { sub: 'general', route: { path: ['admin', 'general'] } });
+    mount(main, { sub: 'views', route: { path: ['admin', 'views'] } });
     expect(main.textContent).toContain('Only administrators can change settings');
   });
 
-  it('lists every section, grouped', async () => {
+  it('lists the available project-local settings', async () => {
     const { mount } = await import('../src/views/admin.js');
     const main = document.createElement('main');
     document.body.append(main);
-    mount(main, { sub: 'general', route: { path: ['admin', 'general'] } });
+    mount(main, { sub: 'views', route: { path: ['admin', 'views'] } });
     const links = [...main.querySelectorAll('.admin-nav .side-link')].map((a) => a.textContent);
-    expect(links).toEqual(['General', 'Macros', 'Views', 'Triggers', 'Ticket fields', 'Service levels', 'Data']);
-    expect(main.querySelector('[aria-current="page"]').textContent).toBe('General');
+    expect(links).toEqual(['Views', 'Macros']);
+    expect(main.querySelector('[aria-current="page"]').textContent).toBe('Views');
   });
 });
 
