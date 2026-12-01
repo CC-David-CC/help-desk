@@ -828,7 +828,13 @@ export function mount(main, { id }) {
   }
 
   function authorName(e) {
-    if (e.by?.type === 'agent' && e.by.id) return app.memberName(e.by.id) || e.by.name;
+    if (e.by?.type === 'agent' && e.by.id) {
+      if (document.documentElement.hasAttribute('data-webos') && !app.replica.members[e.by.id]
+          && typeof e.by.name === 'string' && e.by.name.trim()) {
+        return `${e.by.name.trim()} (recorded)`;
+      }
+      return app.memberName(e.by.id);
+    }
     if (e.by?.type === 'customer') return e.by.name || app.userName(ticket?.requester);
     return e.by?.name || 'System';
   }

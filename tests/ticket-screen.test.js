@@ -182,6 +182,28 @@ describe('ticket screen', () => {
     expect(first.isConnected).toBe(true);
   });
 
+  it('shows the recorded name of another WebOS editor in ticket history', async () => {
+    const ticket = tickets[0];
+    const path = `/tickets/${ticket.id}`;
+    const get = app.api.get;
+    document.documentElement.setAttribute('data-webos', '');
+    app.api.get = async function (route, ...args) {
+      const response = await get.call(this, route, ...args);
+      if (route === path) response.events = response.events.map(event => event.kind === 'comment'
+        ? { ...event, by: { type: 'agent', id: 'other-account', name: 'Receiving worker' } }
+        : event);
+      return response;
+    };
+    try {
+      await go(`#${path}`);
+      const note = await until(() => root.querySelector('.t-events .ev-comment'));
+      expect(note.getAttribute('aria-label')).toBe('Internal note from Receiving worker (recorded)');
+    } finally {
+      app.api.get = get;
+      document.documentElement.removeAttribute('data-webos');
+    }
+  });
+
   it('drops a subject edit when the subject is changed back', async () => {
     const t = tickets[1];
     await go(`#/tickets/${t.id}`);
