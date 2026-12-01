@@ -227,14 +227,17 @@ describe('customers and organizations', () => {
     expect(dup.status).toBe(409);
   });
 
-  it('detaches customers from a deleted organization', async () => {
+  it('detaches customers and tickets from a deleted organization', async () => {
     const t = makeBackend();
     const desk = await makeDesk(t);
     const { org } = await t.ok(AGENT, 'POST', `/api/d/${desk}/orgs`, { name: 'Gone Inc', domains: 'gone.io' });
     const { user } = await t.ok(AGENT, 'POST', `/api/d/${desk}/users`, { name: 'Gil', email: 'gil@gone.io' });
     expect(user.org).toBe(org.id);
+    const { ticket } = await t.ok(AGENT, 'POST', `/api/d/${desk}/tickets`, { subject: 'Old request', requester: user.id, comment: { text: 'Help' } });
+    expect(ticket.org).toBe(org.id);
     await t.ok(OWNER, 'DELETE', `/api/d/${desk}/orgs/${org.id}`);
     expect((await t.kv.get(`hd:${desk}:u:${String(user.id).padStart(9, '0')}`)).org).toBe(null);
+    expect((await t.kv.get(`hd:${desk}:t:${String(ticket.id).padStart(9, '0')}`)).org).toBe(null);
   });
 
   it('will not delete a customer who has tickets', async () => {

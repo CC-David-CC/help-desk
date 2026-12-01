@@ -724,6 +724,12 @@ export function createBackend(options) {
       const user = await store.update(c.K.user(u.id), { org: null, updatedAt: store.now() });
       await store.commit(c.K, [], { k: 'u', id: u.id, v: user, by: c.who.uuid });
     }
+    const tickets = await store.all(c.K.ticketPrefix, { max: 20000 });
+    for (const { value: t } of tickets) {
+      if (t?.org !== id) continue;
+      const ticket = await writeTicket(store, c.K, t.id, { org: null });
+      await store.commit(c.K, [], { k: 't', id: t.id, v: ticket, by: c.who.uuid });
+    }
     return { ok: true };
   });
 

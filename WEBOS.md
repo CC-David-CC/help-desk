@@ -4,7 +4,9 @@ This independent silo imports src/help-desk from HeyPuter/everything at 4942b165
 
 The .helpdesk file stores one desk's native tickets, internal notes, customers, changes of status, configuration, and attachment records and bytes. The browser runs the original local desk engine with an in-memory store owned by the current project. WebOS supplies the active identity and Files handles accepted revisions. The editor uses mountFramedJsonProject and projectAttachments from the WebOS viewer. Create queues under **Views** and internal macros under **Desk settings**. Under **Desk settings → Locations**, give each location an IANA time zone and then assign it on the ticket or by bulk edit. Use the **Location** condition for a saved queue. Reports and CSV use the selected location’s calendar. An all-location report uses the browser’s time zone and identifies it in the report. Archived locations stay on existing tickets and remain available for historical reporting. The report limits custom selections to the latest 366 days of the chosen range.
 
-Team invites, public help centers, sending and AI assistance belong to a separate service pass. CRM shares customer concepts and Wiki shares knowledge articles.
+The PostgreSQL preview uses **Team projects** and the existing WebOS business membership and project grants. A grant shares the whole saved desk, including its internal notes and attachments. [Storage and grant behavior](server/POSTGRES.md)
+
+External invitations, public help centers, sending and AI assistance belong to a separate service pass. CRM shares customer concepts and Wiki shares knowledge articles.
 
 ## Physical phone replay
 

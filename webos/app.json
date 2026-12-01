@@ -4,5 +4,7 @@
   "entry": "index.mjs",
   "extension": ".helpdesk",
   "schema": "help-desk/1",
-  "scopedStorage": true
+  "scopedStorage": true,
+  "teamProjects": true,
+  "teamProjectHint": "Sharing includes the desk’s customer details, internal notes, ticket history and attachments."
 }
