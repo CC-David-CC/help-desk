@@ -12,4 +12,6 @@ The WebOS Files gateway uses the Help Desk codec for account catalog projects an
 
 Files enforces current account identity and business membership at each command. The Files runtime has no direct access to the Help Desk relations. A manager can share the entire saved desk through existing project grants. A read grant permits taking a private copy. An edit grant permits submitting a copy against its accepted source revision. Concurrent changes leave the newer revision and the separate draft available. The timeline labels saved names from outside the current editor's local member list as recorded names. The Files revision separately identifies the authenticated account that submitted the edition.
 
+Account retirement retains exact desk editions pinned by existing Team or Exchange receipts and shared editions eligible for Team recovery. Recovery checks current membership and the original grant. The retirement worker removes other editions, private records and attachment references. Files reclaims the original bytes when the last reference to their digest is removed. A privately solved ticket follows the lifetime of its desk.
+
 Public ticket submission, customer notification and external claim delivery are separate from the local team workflow.
