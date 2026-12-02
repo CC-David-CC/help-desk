@@ -11,10 +11,10 @@ from uuid import uuid4
 import psycopg
 
 
-def verify(database, start, reference):
+def verify(database, start, reference, *, catalog=False):
     checks = []
     timings = {}
-    if database != 'webos_qa_helpdesk_native01':
+    if database != 'webos_qa_helpdesk_native01' and not database.startswith('webos_qa_helpdesk_catalog'):
         raise ValueError('Use the isolated Help Desk database')
     with psycopg.connect(dbname=database) as db:
         sql = db.execute
@@ -49,8 +49,18 @@ def verify(database, start, reference):
                 yield
                 sql('RESET ROLE')
 
+        projects = {}
+
         def save(name, project, prior=None):
             body = json.dumps(project,indent=2,ensure_ascii=False).encode()
+            if catalog:
+                if name not in projects:
+                    projects[name] = uuid4()
+                item = projects[name]
+                saved, title, accepted, digest, size = sql('SELECT * FROM webos_helpdesk.save_project(%s,%s,%s,%s)',
+                    (item,name,revision(prior) if prior else None,body)).fetchone()
+                assert saved == item and title == name
+                return saved, int(accepted.rsplit('.',1)[1]), digest, size, True
             row = sql('SELECT * FROM webos_files.accept_transfer(%s,%s,%s,%s,%s)',([name],prior[2] if prior else None,
                 body,sha256(body).hexdigest(),revision(prior) if prior else None)).fetchone()
             assert row[4] is True
@@ -60,7 +70,10 @@ def verify(database, start, reference):
             return f'{row[0]}.{row[1]}'
 
         def opened(name, row):
-            body, = sql('SELECT webos_files.open_generated(%s,%s,%s)',([name],*row[:2])).fetchone()
+            if catalog:
+                body, = sql('SELECT body FROM webos_helpdesk.open_project(%s,%s)',(row[0],revision(row))).fetchone()
+            else:
+                body, = sql('SELECT webos_files.open_generated(%s,%s,%s)',([name],*row[:2])).fetchone()
             assert sha256(body).hexdigest()==row[2] and len(body)==row[3]
             return json.loads(body)
 
@@ -101,6 +114,13 @@ def verify(database, start, reference):
             value(subject_edit,ticket_key)['subject']+=' / reviewed'
             third = save(filename,subject_edit,second)
             check('Editing the subject changes only the accepted document',opened(filename,third)==subject_edit and third[2]!=second[2])
+            if catalog:
+                check('Catalog lists the current receipt only',sql(
+                    'SELECT id,title,revision,digest,size FROM webos_helpdesk.list_projects(NULL)').fetchall()==
+                    [(third[0],filename,revision(third),third[2],third[3])])
+                reject('Opening a stale expected revision fails','WF409',lambda:opened(filename,second))
+                reject('Another app cannot replace the current desk','22023',
+                       lambda:save(filename,{**subject_edit,'app':'crm'},third))
             reject('A stale save cannot replace the accepted edit','WF409',lambda:save(filename,reference,second))
 
             moved = deepcopy(subject_edit)
@@ -161,19 +181,28 @@ def verify(database, start, reference):
             timings['scaleReopenSeconds'] = round(time.monotonic()-then,3)
 
         with session(worker):
-            reject('Separate account cannot open the manager revision','WF409',lambda:opened(filename,sixth))
+            reject('Separate account cannot open the manager revision',
+                   'WF404' if catalog else 'WF409',lambda:opened(filename,sixth))
+            if catalog:
+                check('Worker catalog does not list the manager desk',
+                      sql('SELECT id FROM webos_helpdesk.list_projects(NULL)').fetchall()==[])
+                projects.clear()
             own = save(filename,reference)
             check('Same filename and ticket ID are independent under another account',own[0]!=second[0])
         with session(outsider):
             reject('Accounts without preview cannot save a Help Desk project','42501',lambda:save(filename,start))
+            if catalog:
+                reject('Accounts without preview cannot list Help Desk projects','42501',
+                       lambda:sql('SELECT * FROM webos_helpdesk.list_projects(NULL)'))
 
         check('A one-field edit stores exactly one fact and no unchanged positions',sql("""
             SELECT (SELECT count(*) FROM webos_helpdesk.field_fact WHERE subject=%s AND item=%s AND since=3),
                    (SELECT count(*) FROM webos_helpdesk.record_order WHERE subject=%s AND item=%s AND since=3)
             """,(manager[0],first[0],manager[0],first[0])).fetchone()==(1,0))
         check('The attachment has its original bytes under one digest across both accounts',
-              sql('SELECT count(*),count(DISTINCT digest) FROM webos_helpdesk.file_path WHERE until IS NULL AND digest=%s',
-                  (sha256(original).hexdigest(),)).fetchone()==(2,1)
+              sql('SELECT count(*),count(DISTINCT digest) FROM webos_helpdesk.file_path '
+                  'WHERE until IS NULL AND digest=%s AND subject IN (%s,%s)',
+                  (sha256(original).hexdigest(),manager[0],worker[0])).fetchone()==(2,1)
               and sql('SELECT bytes FROM webos_files.content WHERE digest=%s',(sha256(original).hexdigest(),)).fetchone()==(original,))
         check('No routine Help Desk revision stores serialized project bytes',sql("""
             SELECT count(*) FROM webos_files.revision r JOIN webos_files.content c USING(digest)

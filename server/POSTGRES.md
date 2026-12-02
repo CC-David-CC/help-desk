@@ -1,6 +1,6 @@
 # Help Desk PostgreSQL storage
 
-The WebOS Files gateway selects the Help Desk codec for `.helpdesk`. An authenticated save validates the project and commits its changed facts with its Files revision. Open and download generate the editable document. Uploaded attachment bytes live in the shared content store under the server-computed SHA-256.
+The WebOS Files gateway uses the Help Desk codec for account catalog projects and named `.helpdesk` entries. An authenticated save validates the project and commits its changed facts with its accepted revision. Open and download generate the editable document. Uploaded attachment bytes live in the shared content store under the server-computed SHA-256.
 
 ## Independent facts and dependencies
 
