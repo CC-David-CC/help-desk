@@ -15,8 +15,6 @@ import { showShortcuts } from './shortcuts-dialog.js';
 import { notifications } from './notifications.js';
 import { STATUS_LABEL } from '../shared/model.js';
 
-export const REPO_URL = 'https://github.com/CC-David-CC/help-desk';
-
 const VIEWS = {
   home: () => import('./home.js'),
   views: () => import('./views.js'),
@@ -83,9 +81,6 @@ export function mountShell(root) {
     'nav.rail', { 'aria-label': 'Main' },
     h('a.rail-logo', { href: '#/home', 'aria-label': 'Help Desk home' }, h('img', { src: './icon-192.png', alt: '', width: 28, height: 28 })),
     h('div.rail-items', NAV.map(navItem)),
-    h('div.rail-bottom',
-      h('a.rail-item.rail-github', { href: REPO_URL, target: '_blank', rel: 'noopener', 'aria-label': 'Source code on GitHub (opens in a new tab)', title: 'Source code on GitHub' }, icon('github', { size: 18 })),
-    ),
   );
 
   /* Top bar */
@@ -199,7 +194,6 @@ export function mountShell(root) {
       { label: 'Dark', icon: 'moon', checked: theme === 'dark', run: () => applyTheme('dark') },
       { separator: true },
       { label: 'Keyboard shortcuts', icon: 'keyboard', shortcut: '?', run: showShortcuts },
-      { label: 'Source code on GitHub', icon: 'github', run: () => window.open(REPO_URL, '_blank', 'noopener') },
     ];
     return items;
   }

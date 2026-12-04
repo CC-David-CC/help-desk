@@ -12,8 +12,7 @@
 }
 .rail-logo { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; margin-bottom: 10px; border-radius: 10px; }
 .rail-logo img { border-radius: 7px; }
-.rail-items, .rail-bottom { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.rail-bottom { margin-top: auto; }
+.rail-items { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .rail-item {
   position: relative;
   display: flex; align-items: center; justify-content: center;
@@ -24,7 +23,6 @@
 .rail-item:hover { background: var(--bg-active); color: var(--text); text-decoration: none; }
 .rail-item[aria-current='page'] { background: var(--bg-inverse); color: var(--text-inverse); }
 .rail-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-.rail-github { width: 34px; height: 34px; color: var(--text-subtle); }
 
 .workspace { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .main { flex: 1; min-height: 0; display: flex; outline: none; position: relative; }
@@ -227,4 +225,4 @@
   .toasts { left: 16px; right: 16px; bottom: 72px; align-items: stretch; }
   .toast { width: auto; }
 }
-html[data-webos] .rail-github, html[data-webos] [aria-label="Summarize the conversation"] {display:none}
+html[data-webos] [aria-label="Summarize the conversation"] {display:none}

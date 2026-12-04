@@ -62,8 +62,8 @@ describe('agent workspace', () => {
     expect(root.querySelector('.desk-switch').textContent).toContain('Test Desk');
     const labels = [...root.querySelectorAll('.rail-item')].map((a) => a.getAttribute('aria-label'));
     expect(labels).toContain('Views');
-    expect(labels).toContain('Source code on GitHub (opens in a new tab)');
-    expect(root.querySelector('.rail-github').getAttribute('href')).toBe('https://github.com/CC-David-CC/help-desk');
+    const destinations = [...root.querySelectorAll('.rail a')].map((link) => link.getAttribute('href'));
+    expect(destinations.every((href) => href.startsWith('#/'))).toBe(true);
   });
 
   it('lists tickets in a view with counts', async () => {
