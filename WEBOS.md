@@ -10,7 +10,7 @@ External invitations, public help centers, sending and AI assistance belong to a
 
 ## Physical phone replay
 
-1. Open Office → Help Desk and choose New ticket. Under Properties choose Search or add a customer, add a test customer, and return to Conversation. Enter a subject and internal note, attach a small test file and submit.
+1. Open Management → Client Services → Help Desk and choose New ticket. Under Properties choose Search or add a customer, add a test customer, and return to Conversation. Enter a subject and internal note, attach a small test file and submit.
 2. Open the ticket, add an internal note, and submit as Pending. Save as Help Desk review, close and reopen from Help Desk in a fresh sign-in. Check the ticket, notes, attachment and status.
 3. Keep a draft open while a second session saves a newer revision. Try saving the older draft and recover it as a separate project. Download the accepted project and import it as a new draft.
 4. As Anon create a different ticket, save and reopen the temporary file. A fresh guest session should have neither the earlier guest file nor the account file.

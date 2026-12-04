@@ -1,6 +1,6 @@
 # Help Desk for WebOS
 
-Open **Office → Help Desk** to record support tickets, internal notes and attachments. Track customers, ticket status and reports in the browser.
+Open **Management → Client Services → Help Desk** to record support tickets, internal notes and attachments. Track customers, ticket status and reports in the browser.
 
 Signed in, use **Save**, **Save as** and **Open** inside Help Desk. PostgreSQL keeps your workspace’s accepted tickets and history. **Download** exports a portable `.helpdesk` project with its exact attachments. **Import** opens a portable project as a draft. Existing `.helpdesk` entries in **My files** still open in the app. **Team projects** uses your WebOS business membership and project grants. In Anon, use temporary **My files** for the life of your guest session.
 
