@@ -3,7 +3,10 @@ import base64
 import re
 from uuid import UUID
 
-from webos_storage.policy import Denied, exact
+from aiohttp import web
+import psycopg
+
+from webos_storage.policy import Denied, exact, integer, parts
 from webos_storage.team_projects import TEAM_CATALOG_FIELDS, TEAM_FIELDS, dispatch_project
 
 
@@ -24,6 +27,23 @@ REPAIR_COMMANDS = {
     'repair-report': ('repair_visit_report', 'ticket', 'assignment', 'requestId', 'revision', 'summary'),
     'repair-accept': ('repair_accept', 'ticket', 'revision'),
 }
+RELIEF_FIELDS = {
+    'relief-list': (), 'relief-open': ('operationId',), 'relief-worker': ('kind',),
+    'relief-open-operation': ('target','business','title','instructions','currency'),
+    'relief-file-request': ('target','operationId','kind','title','location','quantity','note'),
+    'relief-assign': ('request','target','shift','note'),
+    'relief-admit': ('request','target','location','quantity','note'),
+    'relief-load-options': ('request','fleetProject','fleetRevision','stockProject','stockRevision'),
+    'relief-plan-load': ('request','target','quantity','fleetProject','fleetRevision','depot','stop',
+                         'stockProject','stockRevision','product','warehouse'),
+    'relief-move': ('load','target','phase','note'),
+    'relief-expense-add': ('operationId','target','title','amount','path','revision'),
+    'relief-publish': ('operationId','target','outgoing','incoming','note'),
+    'relief-receive': ('handover','folder'),
+}
+RELIEF_READS = ('relief-list','relief-open','relief-worker','relief-load-options')
+RELIEF_TEXT = {'title':160,'instructions':1000,'location':200,'note':500}
+RELIEF_ERRORS = {'ER403':web.HTTPForbidden,'ER409':web.HTTPConflict,'ER422':web.HTTPUnprocessableEntity}
 
 
 def identifier(value):
@@ -81,6 +101,58 @@ def repair_request(store, principal, request):
     return {'result': str(result) if isinstance(result, UUID) else result}
 
 
+def relief_value(request, field):
+    value = request[field]
+    if field in ('target','business','operationId','request','shift','fleetProject','stockProject','load','outgoing','incoming','handover'):
+        return UUID(identifier(value))
+    if field in ('revision','fleetRevision','stockRevision') and isinstance(value,str):
+        item = identifier(value.partition('.')[0])
+        project = request['fleetProject'] if field == 'fleetRevision' else request['stockProject'] if field == 'stockRevision' else item
+        if project != item:
+            raise Denied('The revision must identify the selected project')
+        project_revision(item,value)
+        return value
+    if (field == 'kind' and value in ('shelter','supplies')) or (field == 'phase' and value in ('departed','delivered','returned')):
+        return value
+    if field == 'currency' and isinstance(value,str) and re.fullmatch('[A-Z]{3}',value):
+        return value
+    if field in ('quantity','amount'):
+        return integer(value,1,10_000 if field == 'quantity' else 9_007_199_254_740_991)
+    if field in ('path','folder'):
+        names = list(parts(value))
+        if names or field == 'folder':
+            return names
+    if field == 'depot' and isinstance(value,str) and len(value)<=400 and '\x00' not in value:
+        return value
+    if field == 'stop' and isinstance(value,list) and len(value)==4 and all(
+            isinstance(part,str) and 0<len(part)<=400 and '\x00' not in part for part in value):
+        return value
+    if field in ('product','warehouse') and isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}',value):
+        return value
+    if field in RELIEF_TEXT and isinstance(value,str) and 0<len(value.strip())<=RELIEF_TEXT[field] and '\x00' not in value:
+        return value.strip()
+    raise Denied('Check the relief form')
+
+
+def relief_request(store, principal, request):
+    operation = request['operation']
+    fields = RELIEF_FIELDS[operation]
+    exact(request, ('resource','operation',*fields))
+    args = tuple(relief_value(request,field) for field in fields)
+    command = operation.replace('-', '_')
+    placeholders = ','.join('%s' for _ in fields)
+    transaction = store.tree if operation in RELIEF_READS else store.mutation
+    try:
+        with transaction(principal) as db:
+            result, = db.execute(f'SELECT webos_helpdesk.{command}({placeholders})',args).fetchone()
+    except psycopg.Error as error:
+        response = RELIEF_ERRORS.get(error.sqlstate)
+        if response is None:
+            raise
+        raise response(text=error.diag.message_primary) from error
+    return result
+
+
 def receipt(row):
     item, title, revision, digest, size = row[:5]
     return {'id':str(item), 'title':title, 'acceptedRevision':revision, 'sha256':digest, 'bytes':size}
@@ -126,6 +198,8 @@ def dispatch(store, principal, request):
         return project_request(store, principal, request)
     if operation in REPAIR_COMMANDS:
         return repair_request(store, principal, request)
+    if operation in RELIEF_FIELDS:
+        return relief_request(store, principal, request)
     if operation in TEAM_FIELDS or operation in TEAM_CATALOG_FIELDS:
         return dispatch_project(store, principal, request, app='help-desk', catalog_projects=True)
     raise Denied('Unknown Help Desk command')

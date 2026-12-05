@@ -1,0 +1,796 @@
+BEGIN;
+
+-- Intake, assigned work, native dispatch receipts, expenses and released
+-- handovers are independent facts. A request can have several partial results.
+CREATE TABLE webos_helpdesk.relief_operation (
+    id uuid PRIMARY KEY,
+    business uuid NOT NULL REFERENCES webos_business.workspace,
+    coordinator text NOT NULL REFERENCES webos_identity.subject,
+    title text NOT NULL,
+    instructions text NOT NULL,
+    currency text NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+    opened_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE webos_helpdesk.relief_request (
+    id uuid PRIMARY KEY,
+    operation uuid NOT NULL REFERENCES webos_helpdesk.relief_operation,
+    resident text NOT NULL REFERENCES webos_identity.subject,
+    kind text NOT NULL CHECK (kind IN ('shelter','supplies')),
+    title text NOT NULL,
+    location text NOT NULL,
+    quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 10000),
+    details text NOT NULL,
+    submitted_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE webos_helpdesk.relief_assignment (
+    nonce uuid PRIMARY KEY,
+    request uuid NOT NULL REFERENCES webos_helpdesk.relief_request,
+    shift uuid NOT NULL REFERENCES webos_shifts.crew_assignment,
+    instructions text NOT NULL,
+    assigned_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE webos_helpdesk.relief_admission (
+    id uuid PRIMARY KEY,
+    duty uuid NOT NULL REFERENCES webos_helpdesk.relief_assignment,
+    quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 10000),
+    shelter text NOT NULL,
+    notes text NOT NULL,
+    actor text NOT NULL REFERENCES webos_identity.subject,
+    accepted_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE webos_helpdesk.relief_load (
+    id uuid PRIMARY KEY,
+    request uuid NOT NULL REFERENCES webos_helpdesk.relief_request,
+    quantity integer NOT NULL CHECK (quantity BETWEEN 1 AND 10000),
+    fleet_source bigint NOT NULL REFERENCES webos_exchange.file_revision,
+    fleet_item uuid NOT NULL,
+    depot text NOT NULL,
+    stop text[] NOT NULL CHECK (cardinality(stop)=4),
+    stock_source bigint NOT NULL REFERENCES webos_exchange.file_revision,
+    stock_item uuid NOT NULL,
+    product text NOT NULL,
+    warehouse text NOT NULL,
+    scheduled_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (fleet_item,depot,stop)
+);
+CREATE TABLE webos_helpdesk.relief_movement (
+    id uuid PRIMARY KEY,
+    load uuid NOT NULL REFERENCES webos_helpdesk.relief_load,
+    phase text NOT NULL CHECK (phase IN ('departed','delivered','returned')),
+    fleet_revision bigint NOT NULL UNIQUE REFERENCES webos_exchange.file_revision,
+    inventory_revision bigint NOT NULL UNIQUE REFERENCES webos_exchange.file_revision,
+    duty uuid NOT NULL REFERENCES webos_helpdesk.relief_assignment,
+    signed_by text NOT NULL REFERENCES webos_identity.subject,
+    note text NOT NULL,
+    signed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE(load,phase)
+);
+CREATE UNIQUE INDEX relief_one_terminal_movement ON webos_helpdesk.relief_movement(load) WHERE phase IN ('delivered','returned');
+CREATE TABLE webos_helpdesk.relief_value (
+    load uuid PRIMARY KEY REFERENCES webos_helpdesk.relief_load,
+    unit_minor bigint NOT NULL CHECK (unit_minor BETWEEN 0 AND 900719925474)
+);
+CREATE TABLE webos_helpdesk.relief_expense (
+    id uuid PRIMARY KEY,
+    operation uuid NOT NULL REFERENCES webos_helpdesk.relief_operation,
+    description text NOT NULL,
+    amount_minor bigint NOT NULL CHECK (amount_minor BETWEEN 1 AND 9007199254740991),
+    original bigint NOT NULL REFERENCES webos_exchange.file_revision,
+    added_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE(operation,original)
+);
+CREATE TABLE webos_helpdesk.relief_handover (
+    id uuid PRIMARY KEY,
+    operation uuid NOT NULL REFERENCES webos_helpdesk.relief_operation,
+    outgoing uuid NOT NULL REFERENCES webos_shifts.crew_assignment,
+    incoming uuid NOT NULL REFERENCES webos_shifts.crew_assignment,
+    instruction text NOT NULL,
+    offer uuid NOT NULL UNIQUE REFERENCES webos_exchange.offer,
+    CHECK(outgoing<>incoming)
+);
+CREATE INDEX relief_requests_by_operation ON webos_helpdesk.relief_request(operation,submitted_at);
+CREATE INDEX relief_requests_by_resident ON webos_helpdesk.relief_request(resident,operation);
+CREATE INDEX relief_assignments_by_shift ON webos_helpdesk.relief_assignment(shift);
+CREATE INDEX relief_assignments_by_request ON webos_helpdesk.relief_assignment(request,assigned_at DESC);
+CREATE INDEX relief_loads_by_request ON webos_helpdesk.relief_load(request,scheduled_at);
+CREATE INDEX relief_handover_by_incoming ON webos_helpdesk.relief_handover(incoming);
+
+ALTER TABLE webos_helpdesk.relief_operation ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.relief_request ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.relief_assignment ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.relief_admission ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.relief_load ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.relief_movement ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.relief_value ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.relief_expense ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.relief_handover ENABLE ROW LEVEL SECURITY;
+
+CREATE VIEW webos_helpdesk.relief_current_assignment AS
+    SELECT DISTINCT ON (request) * FROM webos_helpdesk.relief_assignment ORDER BY request,assigned_at DESC,nonce DESC;
+
+CREATE FUNCTION webos_helpdesk.relief_manager(team uuid,who text)
+RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT webos_business.owns(team,who) OR webos_business.allowed(team,team,who,'manage')
+$$;
+
+CREATE FUNCTION webos_helpdesk.relief_coordinator(p webos_helpdesk.relief_operation,who text)
+RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT coalesce(p.coordinator=who AND webos_helpdesk.relief_manager(p.business,who),false)
+$$;
+
+CREATE FUNCTION webos_helpdesk.relief_affiliated(team uuid,who text)
+RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT EXISTS(SELECT FROM webos_business.affiliation a
+        WHERE (a.business,a.person)=(team,who) AND a.relationship IN ('resident','customer') AND a.until_at IS NULL)
+$$;
+
+CREATE FUNCTION webos_helpdesk.relief_ref(ref bigint) RETURNS text
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT f.item::text||'.'||f.ordinal FROM webos_exchange.file_revision f WHERE f.revision=ref
+$$;
+
+CREATE FUNCTION webos_helpdesk.relief_shift_options(p webos_helpdesk.relief_operation)
+RETURNS TABLE(id uuid,worker text,person text,site text,role text,starts timestamptz,ends timestamptz)
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT s.id,s.worker,coalesce(webos_business.wallet_name(s.worker),s.worker),s.site_name,s.role,
+        (s.day::date+s.start_time::time) AT TIME ZONE coalesce(s.zone,'UTC'),
+        (s.day::date+s.end_time::time+CASE WHEN s.end_time::time<=s.start_time::time THEN interval '1 day' ELSE interval '0' END)
+            AT TIME ZONE coalesce(s.zone,'UTC')
+    FROM webos_shifts.current_crew s
+    JOIN webos_teams.project_grant g ON (g.business,g.project,g.subject,g.command)=(s.business,s.project,s.worker,'shifts.report-attendance')
+    JOIN webos_identity.account u ON u.subject=s.worker AND NOT u.disabled
+    WHERE (s.business,s.subject)=(p.business,p.coordinator)
+        AND s.worker<>p.coordinator AND webos_files.app_available_to('shifts',s.worker)
+    ORDER BY s.day,s.start_time,s.id
+$$;
+
+CREATE FUNCTION webos_helpdesk.relief_open_operation(target uuid,team uuid,caption text,guidance text,currency_code text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text; prior webos_helpdesk.relief_operation;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    who:=webos_files.actor_for('replace');
+    IF NOT webos_helpdesk.relief_manager(team,who) THEN
+        RAISE EXCEPTION 'Only the town coordinator can open a relief operation' USING ERRCODE='ER403'; END IF;
+    SELECT * INTO prior FROM webos_helpdesk.relief_operation o WHERE o.id=target;
+    IF FOUND THEN
+        IF (prior.coordinator,prior.business,prior.title,prior.instructions,prior.currency)
+            IS DISTINCT FROM (who,team,caption,guidance,currency_code) THEN
+            RAISE EXCEPTION 'This operation was already opened with different details' USING ERRCODE='ER409'; END IF;
+        RETURN jsonb_build_object('id',target);
+    END IF;
+    INSERT INTO webos_helpdesk.relief_operation(id,business,coordinator,title,instructions,currency)
+        VALUES(target,team,who,caption,guidance,currency_code);
+    RETURN jsonb_build_object('id',target);
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_file_request(target uuid,operation_id uuid,need_kind text,caption text,place text,needed integer,note text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text; p webos_helpdesk.relief_operation; prior webos_helpdesk.relief_request;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    who:=webos_files.actor_for('create');
+    SELECT * INTO p FROM webos_helpdesk.relief_operation o WHERE o.id=operation_id;
+    IF NOT webos_helpdesk.relief_affiliated(p.business,who) OR p.coordinator=who THEN
+        RAISE EXCEPTION 'This relief operation is unavailable to your household' USING ERRCODE='ER403'; END IF;
+    SELECT * INTO prior FROM webos_helpdesk.relief_request r WHERE r.id=target;
+    IF FOUND THEN
+        IF (prior.operation,prior.resident,prior.kind,prior.title,prior.location,prior.quantity,prior.details)
+            IS DISTINCT FROM (operation_id,who,need_kind,caption,place,needed,note) THEN
+            RAISE EXCEPTION 'This request was already filed with different details' USING ERRCODE='ER409'; END IF;
+        RETURN jsonb_build_object('id',target);
+    END IF;
+    INSERT INTO webos_helpdesk.relief_request(id,operation,resident,kind,title,location,quantity,details)
+        VALUES(target,operation_id,who,need_kind,caption,place,needed,note);
+    RETURN jsonb_build_object('id',target);
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_assign(request_id uuid,target uuid,shift_id uuid,note text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text; p webos_helpdesk.relief_operation; q webos_helpdesk.relief_request; prior webos_helpdesk.relief_assignment;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    who:=webos_files.actor_for('replace');
+    SELECT * INTO q FROM webos_helpdesk.relief_request r WHERE r.id=request_id;
+    SELECT * INTO p FROM webos_helpdesk.relief_operation o WHERE o.id=q.operation;
+    IF NOT webos_helpdesk.relief_coordinator(p,who) THEN
+        RAISE EXCEPTION 'Only the town coordinator can assign this request' USING ERRCODE='ER403'; END IF;
+    SELECT * INTO prior FROM webos_helpdesk.relief_assignment a WHERE a.nonce=target;
+    IF FOUND THEN
+        IF (prior.request,prior.shift,prior.instructions) IS DISTINCT FROM (q.id,shift_id,note) THEN
+            RAISE EXCEPTION 'This assignment was already signed with different details' USING ERRCODE='ER409'; END IF;
+        RETURN jsonb_build_object('id',q.id,'shift',shift_id);
+    END IF;
+    IF NOT EXISTS(SELECT FROM webos_helpdesk.relief_shift_options(p) s WHERE s.id=shift_id
+        AND webos_files.app_available_to(CASE q.kind WHEN 'supplies' THEN 'fleet' ELSE 'shifts' END,s.worker)) THEN
+        RAISE EXCEPTION 'Choose an authorized partner shift for this operation' USING ERRCODE='ER422'; END IF;
+    INSERT INTO webos_helpdesk.relief_assignment(request,nonce,shift,instructions) VALUES(q.id,target,shift_id,note);
+    RETURN jsonb_build_object('id',q.id,'shift',shift_id);
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_admit(request_id uuid,target uuid,place text,admitted integer,note text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text; p webos_helpdesk.relief_operation; q webos_helpdesk.relief_request;
+    duty webos_helpdesk.relief_assignment; prior webos_helpdesk.relief_admission; fulfilled integer;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    who:=webos_files.actor_for('replace');
+    SELECT * INTO q FROM webos_helpdesk.relief_request r WHERE r.id=request_id AND r.kind='shelter';
+    SELECT * INTO p FROM webos_helpdesk.relief_operation o WHERE o.id=q.operation;
+    SELECT * INTO prior FROM webos_helpdesk.relief_admission a WHERE a.id=target;
+    IF FOUND THEN
+        IF (prior.actor,(SELECT a.request FROM webos_helpdesk.relief_assignment a WHERE a.nonce=prior.duty),prior.shelter,prior.quantity,prior.notes)
+            IS DISTINCT FROM (who,request_id,place,admitted,note)
+            THEN RAISE EXCEPTION 'This shelter receipt was already signed with different details' USING ERRCODE='ER409'; END IF;
+        RETURN jsonb_build_object('id',target);
+    END IF;
+    SELECT * INTO duty FROM webos_helpdesk.relief_current_assignment a WHERE a.request=q.id;
+    IF NOT EXISTS(SELECT FROM webos_helpdesk.relief_shift_options(p) s WHERE (s.id,s.worker)=(duty.shift,who)) THEN
+        RAISE EXCEPTION 'Only the assigned shelter partner can sign admissions' USING ERRCODE='ER403'; END IF;
+    PERFORM webos_shifts.worker_shift(p.business,duty.shift,'replace');
+    SELECT coalesce(sum(a.quantity),0) INTO fulfilled FROM webos_helpdesk.relief_admission a
+        JOIN webos_helpdesk.relief_assignment d ON d.nonce=a.duty WHERE d.request=q.id;
+    IF admitted<=0 OR fulfilled+admitted>q.quantity THEN
+        RAISE EXCEPTION 'Record the number of residents actually admitted within the open request' USING ERRCODE='ER409'; END IF;
+    INSERT INTO webos_helpdesk.relief_admission(id,duty,quantity,shelter,notes,actor)
+        VALUES(target,duty.nonce,admitted,place,note,who);
+    RETURN jsonb_build_object('id',target);
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_book(p webos_helpdesk.relief_operation,item_id uuid,codec_name text)
+RETURNS webos_files.current_app_project LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
+DECLARE book webos_files.current_app_project;
+BEGIN
+    SELECT f.* INTO book FROM webos_files.current_app_project f WHERE (f.subject,f.id,f.codec)=(p.coordinator,item_id,codec_name);
+    IF NOT FOUND OR EXISTS(SELECT FROM webos_teams.working_copy c WHERE (c.worker,c.item)=(book.subject,book.id))
+        OR EXISTS(SELECT FROM webos_teams.project t WHERE (t.owner_subject,t.item)=(book.subject,book.id) AND t.business<>p.business) THEN
+        RAISE EXCEPTION 'Choose the original project belonging to this relief operation' USING ERRCODE='ER409'; END IF;
+    RETURN book;
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_fleet_state(owner_id text,item_id uuid,edition bigint,site text,identity_key text[])
+RETURNS text LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT coalesce(latest.kind,'planned')
+    FROM webos_fleet.fact_delivery_stop d LEFT JOIN LATERAL (
+        SELECT e.attributes->>'kind' AS kind FROM webos_fleet.fact_delivery_event e
+        WHERE (e.home,e.item,e.depot,e.identity[1:4])=(d.home,d.item,d.depot,d.identity)
+            AND e.since<=edition AND (e.until IS NULL OR e.until>edition)
+        ORDER BY (e.attributes->>'at')::timestamptz DESC LIMIT 1
+    ) latest ON true
+    WHERE (d.home,d.item,d.depot,d.identity)=(owner_id,item_id,site,identity_key)
+        AND d.since<=edition AND (d.until IS NULL OR d.until>edition)
+$$;
+
+CREATE VIEW webos_helpdesk.relief_load_state AS
+    SELECT l.id,coalesce(ending.phase,departed.phase,'planned') AS phase,departed.fleet_revision AS departure,
+        departed.inventory_revision AS stock_departure,ending.fleet_revision AS arrival,ending.inventory_revision AS stock_arrival,
+        v.unit_minor
+    FROM webos_helpdesk.relief_load l
+    LEFT JOIN webos_helpdesk.relief_movement departed ON departed.load=l.id AND departed.phase='departed'
+    LEFT JOIN webos_helpdesk.relief_movement ending ON ending.load=l.id AND ending.phase IN ('delivered','returned')
+    LEFT JOIN webos_helpdesk.relief_value v ON v.load=l.id;
+
+CREATE FUNCTION webos_helpdesk.relief_load_options(request_id uuid,fleet_id uuid,fleet_expected text,stock_id uuid,stock_expected text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_files.actor_for('read'); p webos_helpdesk.relief_operation; q webos_helpdesk.relief_request;
+    fleet webos_files.current_app_project; stock webos_files.current_app_project; doc jsonb;
+BEGIN
+    SELECT * INTO q FROM webos_helpdesk.relief_request r WHERE r.id=request_id AND r.kind='supplies';
+    SELECT * INTO p FROM webos_helpdesk.relief_operation o WHERE o.id=q.operation;
+    IF NOT webos_helpdesk.relief_coordinator(p,who) THEN
+        RAISE EXCEPTION 'Only the coordinator can plan a relief load' USING ERRCODE='ER403'; END IF;
+    PERFORM webos_files.require_app_project('fleet/1-json-1','read');
+    PERFORM webos_files.require_app_project('inventory/1-json-1','read');
+    fleet:=webos_helpdesk.relief_book(p,fleet_id,'fleet/1-json-1');
+    stock:=webos_helpdesk.relief_book(p,stock_id,'inventory/1-json-1');
+    IF (fleet_expected,stock_expected) IS DISTINCT FROM (fleet.id::text||'.'||fleet.ordinal,stock.id::text||'.'||stock.ordinal) THEN
+        RAISE EXCEPTION 'Open the latest saved Fleet and Inventory projects' USING ERRCODE='ER409'; END IF;
+    doc:=webos_inventory.read_native(stock.subject,stock.id,stock.ordinal);
+    IF doc#>>'{backup,data,settings,currency}' IS DISTINCT FROM p.currency THEN
+        RAISE EXCEPTION 'Use an Inventory book in the operation currency' USING ERRCODE='ER422'; END IF;
+    RETURN jsonb_build_object(
+        'stops',coalesce((SELECT jsonb_agg(jsonb_build_object(
+            'depot',d.depot,'stop',d.identity,'order',d.attributes->>'orderRef','destination',d.attributes->>'destination',
+            'date',d.attributes->>'plannedDate') ORDER BY d.depot,d.identity)
+            FROM webos_fleet.fact_delivery_stop d WHERE (d.home,d.item)=(fleet.subject,fleet.id) AND d.until IS NULL
+            AND NOT EXISTS(SELECT FROM webos_fleet.fact_delivery_event e WHERE (e.home,e.item,e.depot,e.identity[1:4])=(d.home,d.item,d.depot,d.identity))
+            AND NOT EXISTS(SELECT FROM webos_helpdesk.relief_load l WHERE (l.fleet_item,l.depot,l.stop)=(d.item,d.depot,d.identity))),'[]'),
+        'stock',coalesce((SELECT jsonb_agg(jsonb_build_object('product',product.data->>'id','name',product.data->>'name',
+            'location',loc.data->>'id','warehouse',loc.data->>'name','available',b.value) ORDER BY product.data->>'name',loc.data->>'name')
+            FROM jsonb_array_elements(doc#>'{backup,data,products}') product(data)
+            CROSS JOIN LATERAL jsonb_each(product.data->'stock') b
+            JOIN LATERAL jsonb_array_elements(doc#>'{backup,data,locations}') loc(data) ON loc.data->>'id'=b.key
+            WHERE product.data->>'unit'='each' AND product.data->>'kit' IS DISTINCT FROM 'sell'
+                AND product.data->'archived' IS DISTINCT FROM 'true' AND NOT starts_with(b.key,'relief-')),'[]'));
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_plan_load(request_id uuid,target uuid,units integer,fleet_id uuid,fleet_expected text,site text,stop_id text[],
+    stock_id uuid,stock_expected text,product_id text,warehouse_id text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text; q webos_helpdesk.relief_request; p webos_helpdesk.relief_operation; prior webos_helpdesk.relief_load;
+    options jsonb; available numeric; reserved numeric; committed integer; fleet_ref bigint; stock_ref bigint;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    who:=webos_files.actor_for('replace');
+    SELECT * INTO q FROM webos_helpdesk.relief_request r WHERE r.id=request_id AND r.kind='supplies';
+    SELECT * INTO p FROM webos_helpdesk.relief_operation o WHERE o.id=q.operation;
+    IF NOT webos_helpdesk.relief_coordinator(p,who) THEN
+        RAISE EXCEPTION 'Only the coordinator can plan a relief load' USING ERRCODE='ER403'; END IF;
+    SELECT * INTO prior FROM webos_helpdesk.relief_load l WHERE l.id=target;
+    IF FOUND THEN
+        IF (prior.request,prior.quantity,prior.fleet_item,webos_helpdesk.relief_ref(prior.fleet_source),prior.depot,prior.stop,
+                prior.stock_item,webos_helpdesk.relief_ref(prior.stock_source),prior.product,prior.warehouse)
+            IS DISTINCT FROM (q.id,units,fleet_id,fleet_expected,site,stop_id,stock_id,stock_expected,product_id,warehouse_id) THEN
+            RAISE EXCEPTION 'The load was already planned with different details' USING ERRCODE='ER409'; END IF;
+        RETURN jsonb_build_object('id',target);
+    END IF;
+    IF NOT EXISTS(SELECT FROM webos_helpdesk.relief_current_assignment a WHERE a.request=q.id) THEN
+        RAISE EXCEPTION 'Assign the request to a partner shift before planning a load' USING ERRCODE='ER409'; END IF;
+    SELECT coalesce(sum(l.quantity),0) INTO committed FROM webos_helpdesk.relief_load l
+    JOIN webos_helpdesk.relief_load_state s USING(id) WHERE l.request=q.id AND s.phase<>'returned';
+    IF units<1 OR committed+units>q.quantity THEN
+        RAISE EXCEPTION 'The load exceeds the unassigned quantity on this request' USING ERRCODE='ER409'; END IF;
+    options:=webos_helpdesk.relief_load_options(q.id,fleet_id,fleet_expected,stock_id,stock_expected);
+    IF NOT EXISTS(SELECT FROM jsonb_array_elements(options->'stops') selected
+            WHERE selected->>'depot'=site AND selected->'stop'=to_jsonb(stop_id)) THEN
+        RAISE EXCEPTION 'Choose an unused planned Fleet stop' USING ERRCODE='ER422'; END IF;
+    SELECT (selected->>'available')::numeric INTO available FROM jsonb_array_elements(options->'stock') selected
+        WHERE (selected->>'product',selected->>'location')=(product_id,warehouse_id);
+    SELECT coalesce(sum(l.quantity),0) INTO reserved FROM webos_helpdesk.relief_load l
+    JOIN webos_helpdesk.relief_request r ON r.id=l.request JOIN webos_helpdesk.relief_operation o ON o.id=r.operation
+    JOIN webos_helpdesk.relief_load_state s ON s.id=l.id AND s.phase='planned'
+    WHERE (o.coordinator,l.stock_item,l.product,l.warehouse)=(who,stock_id,product_id,warehouse_id);
+    IF available IS NULL OR units+reserved>available THEN
+        RAISE EXCEPTION 'The warehouse has too few uncommitted units for this load' USING ERRCODE='ER409'; END IF;
+    PERFORM webos_teams.bind_app_project(p.business,fleet_id,fleet_expected,'fleet/1-json-1');
+    PERFORM webos_teams.bind_app_project(p.business,stock_id,stock_expected,'inventory/1-json-1');
+    fleet_ref:=webos_exchange.catalog_reference('fleet/1-json-1',who,fleet_id,fleet_expected);
+    stock_ref:=webos_exchange.catalog_reference('inventory/1-json-1',who,stock_id,stock_expected);
+    INSERT INTO webos_helpdesk.relief_load(id,request,quantity,fleet_source,fleet_item,depot,stop,stock_source,stock_item,product,warehouse)
+        VALUES(target,q.id,units,fleet_ref,fleet_id,site,stop_id,stock_ref,stock_id,product_id,warehouse_id);
+    RETURN jsonb_build_object('id',target);
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_store_edition(book webos_files.current_app_project,doc jsonb,who text,stamp timestamptz,limit_bytes bigint)
+RETURNS bigint LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE spec webos_files.project_codec; edition bigint:=book.ordinal+1; body bytea;
+BEGIN
+    SELECT * INTO STRICT spec FROM webos_files.project_codec WHERE codec=book.codec;
+    body:=webos_files.write_generated(spec,book.subject,book.id,edition,doc);
+    IF octet_length(body)>limit_bytes THEN
+        RAISE EXCEPTION 'The new project exceeds its size limit' USING ERRCODE='ER409'; END IF;
+    PERFORM webos_files.check_quota(book.subject,octet_length(body)-book.size,0);
+    INSERT INTO webos_files.revision(subject,id,ordinal,digest,actor,accepted_at,codec,export_size)
+        VALUES(book.subject,book.id,edition,encode(sha256(body),'hex'),who,stamp,book.codec,octet_length(body));
+    RETURN webos_exchange.reference(book.subject,book.id,edition);
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_fleet_event(book webos_files.current_app_project,l webos_helpdesk.relief_load,node_id uuid,
+    event_kind text,note text,who text,stamp timestamptz)
+RETURNS bigint LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE doc jsonb; root text[]:='{}'; depot_offset bigint; assignment_offset bigint; stop_offset bigint; path text[];
+BEGIN
+    doc:=webos_fleet.read_native(book.subject,book.id,book.ordinal);
+    IF l.depot<>'' THEN
+        SELECT d.n-1 INTO depot_offset FROM jsonb_array_elements(doc->'depots') WITH ORDINALITY d(entry,n)
+            WHERE d.entry#>>'{depot,id}'=l.depot;
+        IF NOT FOUND THEN RAISE EXCEPTION 'The saved Fleet depot is unavailable' USING ERRCODE='ER409'; END IF;
+        root:=ARRAY['depots',depot_offset::text,'document'];
+    END IF;
+    SELECT a.n-1 INTO assignment_offset FROM jsonb_array_elements(doc#>(root||ARRAY['collections','assignments']))
+        WITH ORDINALITY a(entry,n) WHERE a.entry->>'id'=l.stop[2];
+    IF NOT FOUND THEN RAISE EXCEPTION 'The saved Fleet assignment is unavailable' USING ERRCODE='ER409'; END IF;
+    path:=root||ARRAY['collections','assignments',assignment_offset::text,'deliveryStops'];
+    SELECT s.n-1 INTO stop_offset FROM jsonb_array_elements(doc#>path) WITH ORDINALITY s(entry,n) WHERE s.entry->>'id'=l.stop[4];
+    IF NOT FOUND THEN RAISE EXCEPTION 'The saved Fleet stop is unavailable' USING ERRCODE='ER409'; END IF;
+    path:=path||ARRAY[stop_offset::text,'events'];
+    doc:=jsonb_set(doc,path,(doc#>path)||jsonb_build_array(jsonb_build_object(
+        'id','relief-'||node_id,'kind',event_kind,'note',note,'at',to_char(stamp AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))));
+    RETURN webos_helpdesk.relief_store_edition(book,doc,who,stamp,134217728);
+END $$;
+
+-- Move the same expiry lots between physical buckets. Native Inventory
+-- removes in FEFO order and a transfer preserves the original lot dates.
+CREATE FUNCTION webos_helpdesk.relief_transfer(product jsonb,source text,destination text,units integer,at_ms bigint)
+RETURNS TABLE(changed jsonb,lots jsonb) LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE reduced jsonb; destination_lots jsonb;
+BEGIN
+    reduced:=webos_inventory.apply_movement(product,source,-units::numeric,at_ms);
+    changed:=webos_inventory.apply_movement(reduced,destination,units::numeric,at_ms);
+    IF product->'trackExpiry'='true' THEN
+        WITH taken AS (
+            SELECT lot->>'date' AS day,(lot->>'qty')::numeric-coalesce((SELECT (remaining->>'qty')::numeric
+                FROM jsonb_array_elements(reduced->'lots'->source) remaining WHERE remaining->>'date'=lot->>'date'),0) AS qty
+            FROM jsonb_array_elements(product->'lots'->source) lot
+        )
+        SELECT coalesce(jsonb_agg(jsonb_build_object('date',day,'qty',qty) ORDER BY nullif(day,'') COLLATE "C"),'[]')
+            INTO lots FROM taken WHERE qty>0;
+        SELECT jsonb_agg(jsonb_build_object('date',merged.day,'qty',merged.qty) ORDER BY nullif(merged.day,'') COLLATE "C")
+        INTO destination_lots FROM (
+            SELECT lot->>'date' AS day,sum((lot->>'qty')::numeric) AS qty
+            FROM jsonb_array_elements(coalesce(product->'lots'->destination,'[]')||lots) lot GROUP BY lot->>'date'
+        ) merged;
+        changed:=jsonb_set(changed,ARRAY['lots',destination],destination_lots);
+    END IF;
+    RETURN NEXT;
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_stock_event(book webos_files.current_app_project,l webos_helpdesk.relief_load,
+    currency_code text,node_id uuid,step text,carrier text,note text,who text,stamp timestamptz)
+RETURNS bigint LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE doc jsonb; transit_id text:='relief-'||l.id; primary_bin jsonb; transit_bin jsonb; product record;
+    from_id text; to_id text; from_bin jsonb; to_bin jsonb; updated jsonb; moved_lots jsonb; unit_minor bigint;
+    activity jsonb; zone text; at_ms bigint:=floor(extract(epoch FROM stamp)*1000)::bigint;
+BEGIN
+    doc:=webos_inventory.read_native(book.subject,book.id,book.ordinal);
+    IF doc#>>'{backup,data,settings,currency}' IS DISTINCT FROM currency_code THEN
+        RAISE EXCEPTION 'The original Inventory book changed currency' USING ERRCODE='ER409'; END IF;
+    SELECT x.value,x.n INTO product FROM jsonb_array_elements(doc#>'{backup,data,products}') WITH ORDINALITY x(value,n)
+        WHERE x.value->>'id'=l.product AND x.value->>'unit'='each' AND x.value->'archived' IS DISTINCT FROM 'true'
+            AND x.value->>'kit' IS DISTINCT FROM 'sell';
+    IF NOT FOUND THEN RAISE EXCEPTION 'The original relief item is unavailable' USING ERRCODE='ER409'; END IF;
+    SELECT x INTO primary_bin FROM jsonb_array_elements(doc#>'{backup,data,locations}') x WHERE x->>'id'=l.warehouse;
+    SELECT x INTO transit_bin FROM jsonb_array_elements(doc#>'{backup,data,locations}') x WHERE x->>'id'=transit_id;
+    zone:=coalesce(nullif(primary_bin->>'timeZone',''),'UTC');
+    IF step='departed' THEN
+        IF primary_bin IS NULL OR transit_bin IS NOT NULL OR coalesce((product.value->'stock'->>l.warehouse)::numeric,0)<l.quantity THEN
+            RAISE EXCEPTION 'The warehouse or allocated stock changed before departure' USING ERRCODE='ER409'; END IF;
+        unit_minor:=webos_inventory.minor_units(product.value->'cost');
+        IF unit_minor IS NULL OR unit_minor<0 OR unit_minor>900719925474 THEN
+            RAISE EXCEPTION 'Save a valid Inventory unit cost before dispatch' USING ERRCODE='ER422'; END IF;
+        INSERT INTO webos_helpdesk.relief_value(load,unit_minor) VALUES(l.id,unit_minor);
+        transit_bin:=jsonb_build_object('id',transit_id,'name',left('Relief in transit · '||carrier,110),'timeZone',zone);
+        doc:=jsonb_set(doc,'{backup,data,locations}',(doc#>'{backup,data,locations}')||jsonb_build_array(transit_bin));
+        from_id:=l.warehouse;
+        from_bin:=primary_bin;
+        to_id:=transit_id;
+        to_bin:=transit_bin;
+    ELSE
+        IF transit_bin IS NULL OR coalesce((product.value->'stock'->>transit_id)::numeric,0)<>l.quantity THEN
+            RAISE EXCEPTION 'Reconcile the exact load in the Inventory transit location before closing it' USING ERRCODE='ER409'; END IF;
+        from_id:=transit_id;
+        from_bin:=transit_bin;
+        IF step='returned' THEN
+            IF primary_bin IS NULL THEN RAISE EXCEPTION 'The return warehouse is unavailable' USING ERRCODE='ER409'; END IF;
+            to_id:=l.warehouse;
+            to_bin:=primary_bin;
+        END IF;
+    END IF;
+    IF to_id IS NULL THEN
+        updated:=webos_inventory.apply_movement(product.value,from_id,-l.quantity::numeric,at_ms);
+        activity:=jsonb_build_object('kind','remove','delta',-l.quantity,'reason','other');
+    ELSE
+        SELECT t.changed,t.lots INTO updated,moved_lots FROM webos_helpdesk.relief_transfer(product.value,from_id,to_id,l.quantity,at_ms) t;
+        activity:=jsonb_build_object('kind','move','transfer',true,'moved',l.quantity,
+            'toLocationId',to_id,'toLocationName',to_bin->'name');
+        IF moved_lots IS NOT NULL THEN activity:=activity||jsonb_build_object('movedLots',moved_lots); END IF;
+    END IF;
+    activity:=activity||jsonb_build_object('id','relief-'||node_id,'at',at_ms,'productId',l.product,
+        'name',updated->'name','unit',updated->'unit','quantity',updated->'quantity',
+        'locationId',from_id,'locationName',from_bin->'name','note','Relief load '||l.id||' · '||note,
+        'timeZone',zone,'localDate',(stamp AT TIME ZONE zone)::date);
+    doc:=jsonb_set(doc,ARRAY['backup','data','products',(product.n-1)::text],updated);
+    doc:=jsonb_set(doc,'{backup,data,activity}',jsonb_build_array(activity)||(doc#>'{backup,data,activity}'));
+    RETURN webos_helpdesk.relief_store_edition(book,doc,who,stamp,33554432);
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_move(load_id uuid,target uuid,step text,note text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text; l webos_helpdesk.relief_load; p webos_helpdesk.relief_operation; duty webos_helpdesk.relief_assignment;
+    prior webos_helpdesk.relief_movement; current_state text; fleet webos_files.current_app_project; stock webos_files.current_app_project;
+    fleet_ref bigint; stock_ref bigint; stamp timestamptz; carrier text; expected_fleet text;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    who:=webos_files.actor_for('replace');
+    SELECT * INTO l FROM webos_helpdesk.relief_load a WHERE a.id=load_id;
+    SELECT o.* INTO p FROM webos_helpdesk.relief_operation o JOIN webos_helpdesk.relief_request r ON r.operation=o.id WHERE r.id=l.request;
+    SELECT * INTO prior FROM webos_helpdesk.relief_movement m WHERE m.id=target;
+    IF FOUND THEN
+        IF (prior.load,prior.phase,prior.signed_by,prior.note) IS DISTINCT FROM (load_id,step,who,note) THEN
+            RAISE EXCEPTION 'This movement was already signed with different details' USING ERRCODE='ER409'; END IF;
+        RETURN jsonb_build_object('id',target,'fleetRevision',webos_helpdesk.relief_ref(prior.fleet_revision),
+            'inventoryRevision',webos_helpdesk.relief_ref(prior.inventory_revision));
+    END IF;
+    SELECT * INTO duty FROM webos_helpdesk.relief_current_assignment a WHERE a.request=l.request;
+    IF NOT EXISTS(SELECT FROM webos_helpdesk.relief_shift_options(p) s WHERE (s.id,s.worker)=(duty.shift,who))
+        OR NOT webos_files.app_available_to('fleet',who) THEN
+        RAISE EXCEPTION 'Only the assigned Fleet partner can sign this load' USING ERRCODE='ER403'; END IF;
+    PERFORM webos_shifts.worker_shift(p.business,duty.shift,'replace');
+    SELECT s.phase INTO STRICT current_state FROM webos_helpdesk.relief_load_state s WHERE s.id=l.id;
+    expected_fleet:=CASE step WHEN 'departed' THEN 'planned' WHEN 'delivered' THEN 'departed' WHEN 'returned' THEN 'departed' END;
+    IF current_state IS DISTINCT FROM expected_fleet THEN
+        RAISE EXCEPTION 'The relief load has a different dispatch state' USING ERRCODE='ER409'; END IF;
+    fleet:=webos_helpdesk.relief_book(p,l.fleet_item,'fleet/1-json-1');
+    stock:=webos_helpdesk.relief_book(p,l.stock_item,'inventory/1-json-1');
+    IF webos_helpdesk.relief_fleet_state(fleet.subject,fleet.id,fleet.ordinal,l.depot,l.stop) IS DISTINCT FROM expected_fleet THEN
+        RAISE EXCEPTION 'The original Fleet stop changed outside this relief load' USING ERRCODE='ER409'; END IF;
+    SELECT d.attributes->>'orderRef' INTO STRICT carrier FROM webos_fleet.fact_delivery_stop d
+    WHERE (d.home,d.item,d.depot,d.identity)=(fleet.subject,fleet.id,l.depot,l.stop) AND d.until IS NULL;
+    stamp:=date_trunc('milliseconds',clock_timestamp());
+    IF step<>'departed' THEN
+        SELECT greatest(stamp,m.signed_at+interval '1 millisecond') INTO STRICT stamp
+        FROM webos_helpdesk.relief_movement m WHERE m.load=l.id AND m.phase='departed';
+    END IF;
+    fleet_ref:=webos_helpdesk.relief_fleet_event(fleet,l,target,CASE step WHEN 'returned' THEN 'failed' ELSE step END,note,who,stamp);
+    stock_ref:=webos_helpdesk.relief_stock_event(stock,l,p.currency,target,step,carrier,note,who,stamp);
+    INSERT INTO webos_helpdesk.relief_movement(id,load,phase,fleet_revision,inventory_revision,duty,signed_by,note,signed_at)
+        VALUES(target,l.id,step,fleet_ref,stock_ref,duty.nonce,who,note,stamp);
+    RETURN jsonb_build_object('id',target,'fleetRevision',webos_helpdesk.relief_ref(fleet_ref),'inventoryRevision',webos_helpdesk.relief_ref(stock_ref));
+END $$;
+
+CREATE VIEW webos_helpdesk.relief_need_status AS
+    SELECT r.id,r.quantity,coalesce(b.admitted,0)+coalesce(s.delivered,0) AS fulfilled,
+        coalesce(s.departed,0) AS transit,coalesce(s.planned,0) AS planned,
+        r.quantity-coalesce(b.admitted,0)-coalesce(s.delivered,0) AS outstanding
+    FROM webos_helpdesk.relief_request r
+    LEFT JOIN LATERAL (SELECT sum(a.quantity)::integer AS admitted FROM webos_helpdesk.relief_admission a
+        JOIN webos_helpdesk.relief_assignment d ON d.nonce=a.duty WHERE d.request=r.id) b ON true
+    LEFT JOIN LATERAL (SELECT (sum(l.quantity) FILTER (WHERE v.phase='delivered'))::integer AS delivered,
+        (sum(l.quantity) FILTER (WHERE v.phase='departed'))::integer AS departed,
+        (sum(l.quantity) FILTER (WHERE v.phase='planned'))::integer AS planned
+        FROM webos_helpdesk.relief_load l JOIN webos_helpdesk.relief_load_state v ON v.id=l.id WHERE l.request=r.id) s ON true;
+
+CREATE FUNCTION webos_helpdesk.relief_case(q webos_helpdesk.relief_request) RETURNS jsonb
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT jsonb_build_object('id',q.id,'title',q.title,'kind',q.kind,'location',q.location,'details',q.details,'quantity',q.quantity,
+        'fulfilled',n.fulfilled,'transit',n.transit,'planned',n.planned,'outstanding',n.outstanding,
+        'unallocated',n.outstanding-n.transit-n.planned,'assignment',d.shift,'instructions',d.instructions,
+        'partner',webos_business.wallet_name(crew.worker),
+        'admissions',coalesce((SELECT jsonb_agg(jsonb_build_object('quantity',a.quantity,'location',a.shelter,'note',a.notes,
+            'by',webos_business.wallet_name(a.actor),'at',a.accepted_at) ORDER BY a.accepted_at,a.id)
+            FROM webos_helpdesk.relief_admission a JOIN webos_helpdesk.relief_assignment v ON v.nonce=a.duty WHERE v.request=q.id),'[]'),
+        'loads',coalesce((SELECT jsonb_agg(jsonb_build_object('id',l.id,'status',s.phase,'quantity',l.quantity,'order',f.attributes->>'orderRef',
+            'destination',f.attributes->>'destination','departure',webos_helpdesk.relief_ref(s.departure),
+            'arrival',webos_helpdesk.relief_ref(s.arrival),'stockDeparture',webos_helpdesk.relief_ref(s.stock_departure),
+            'stockArrival',webos_helpdesk.relief_ref(s.stock_arrival),'value', (l.quantity*s.unit_minor)::text)
+            ORDER BY l.scheduled_at,l.id)
+            FROM webos_helpdesk.relief_load l JOIN webos_helpdesk.relief_load_state s ON s.id=l.id
+            JOIN webos_exchange.file_revision origin ON origin.revision=l.fleet_source
+            JOIN webos_fleet.fact_delivery_stop f ON (f.home,f.item,f.depot,f.identity)=(origin.owner_subject,origin.item,l.depot,l.stop)
+                AND f.since<=origin.ordinal AND (f.until IS NULL OR f.until>origin.ordinal) WHERE l.request=q.id),'[]'))
+    FROM webos_helpdesk.relief_need_status n LEFT JOIN webos_helpdesk.relief_current_assignment d ON d.request=n.id
+        LEFT JOIN webos_shifts.crew_assignment crew ON crew.id=d.shift WHERE n.id=q.id
+$$;
+
+CREATE FUNCTION webos_helpdesk.relief_expense_add(operation_id uuid,target uuid,caption text,amount bigint,path text[],expected text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text; p webos_helpdesk.relief_operation; prior webos_helpdesk.relief_expense; source bigint; saved record;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    who:=webos_files.actor_for('replace');
+    SELECT * INTO p FROM webos_helpdesk.relief_operation o WHERE o.id=operation_id;
+    IF NOT webos_helpdesk.relief_coordinator(p,who) THEN
+        RAISE EXCEPTION 'Only the coordinator can document a relief expense' USING ERRCODE='ER403'; END IF;
+    SELECT * INTO prior FROM webos_helpdesk.relief_expense d WHERE d.id=target;
+    IF FOUND THEN
+        IF (prior.operation,prior.description,prior.amount_minor,webos_helpdesk.relief_ref(prior.original))
+            IS DISTINCT FROM (p.id,caption,amount,expected) THEN
+            RAISE EXCEPTION 'The expense was already documented with different details' USING ERRCODE='ER409'; END IF;
+        RETURN jsonb_build_object('id',target);
+    END IF;
+    SELECT * INTO saved FROM webos_files.file_info(path);
+    IF NOT FOUND OR expected IS DISTINCT FROM saved.id::text||'.'||saved.ordinal
+        OR NOT EXISTS(SELECT FROM webos_files.revision r WHERE (r.subject,r.id,r.ordinal)=(who,saved.id,saved.ordinal) AND r.codec IS NULL) THEN
+        RAISE EXCEPTION 'Choose a current source receipt from My files' USING ERRCODE='ER409'; END IF;
+    source:=webos_exchange.current_reference(who,path,expected);
+    IF EXISTS(SELECT FROM webos_helpdesk.relief_expense e WHERE (e.operation,e.original)=(p.id,source)) THEN
+        RAISE EXCEPTION 'This source receipt is already recorded' USING ERRCODE='ER409'; END IF;
+    INSERT INTO webos_helpdesk.relief_expense(id,operation,description,amount_minor,original)
+        VALUES(target,p.id,caption,amount,source);
+    RETURN jsonb_build_object('id',target);
+END $$;
+
+CREATE VIEW webos_helpdesk.relief_values AS
+    SELECT p.id,coalesce(a.issued,0) AS issued,coalesce(a.transit,0) AS in_transit,coalesce(b.expense,0) AS expense
+    FROM webos_helpdesk.relief_operation p
+    LEFT JOIN LATERAL (
+        SELECT sum(l.quantity*v.unit_minor) FILTER (WHERE v.phase='delivered') AS issued,
+            sum(l.quantity*v.unit_minor) FILTER (WHERE v.phase='departed') AS transit
+        FROM webos_helpdesk.relief_request q JOIN webos_helpdesk.relief_load l ON l.request=q.id
+        JOIN webos_helpdesk.relief_load_state v ON v.id=l.id WHERE q.operation=p.id
+    ) a ON true
+    LEFT JOIN LATERAL (SELECT sum(e.amount_minor) AS expense FROM webos_helpdesk.relief_expense e WHERE e.operation=p.id) b ON true;
+
+CREATE FUNCTION webos_helpdesk.relief_csv_field(value text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+    SELECT '"'||replace(CASE WHEN value ~ '^[[:space:]]*[=+@-]' OR value ~ '^[[:cntrl:]]'
+                  THEN chr(39)||value ELSE coalesce(value,'') END,'"','""')||'"'
+$$;
+
+CREATE FUNCTION webos_helpdesk.relief_report(p webos_helpdesk.relief_operation,previous text,next_person text,note text)
+RETURNS bytea LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    WITH rows(position,sort_key,data) AS (
+        SELECT 0,'',ARRAY['Record','Reference','State','Location','Requested','Fulfilled','In transit','Planned','Outstanding','Currency','Amount (minor units)','Details']
+        UNION ALL SELECT 1,'',ARRAY['Relief operation',p.id::text,p.title,NULL,NULL,NULL,NULL,NULL,NULL,p.currency,NULL,p.instructions]
+        UNION ALL SELECT 2,'',ARRAY['Outgoing shift',previous,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,note]
+        UNION ALL SELECT 3,'',ARRAY['Incoming shift',next_person,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL]
+        UNION ALL SELECT 4,r.submitted_at::text||r.id,ARRAY['Request',r.id::text,r.kind,r.location,n.quantity::text,n.fulfilled::text,
+            n.transit::text,n.planned::text,n.outstanding::text,NULL,NULL,r.title||' · '||coalesce(webos_business.wallet_name(s.worker),'Unassigned')]
+            FROM webos_helpdesk.relief_request r JOIN webos_helpdesk.relief_need_status n ON n.id=r.id
+            LEFT JOIN webos_helpdesk.relief_current_assignment d ON d.request=r.id
+            LEFT JOIN webos_shifts.crew_assignment s ON s.id=d.shift WHERE r.operation=p.id
+        UNION ALL SELECT 5,l.scheduled_at::text||l.id,ARRAY['Load',l.id::text,v.phase,stop.attributes->>'destination',l.quantity::text,
+            CASE WHEN v.phase='delivered' THEN l.quantity::text END,CASE WHEN v.phase='departed' THEN l.quantity::text END,
+            CASE WHEN v.phase='planned' THEN l.quantity::text END,NULL,p.currency,(l.quantity*v.unit_minor)::text,
+            concat_ws(' · ',stop.attributes->>'orderRef','Request '||l.request,
+                'Fleet '||webos_helpdesk.relief_ref(coalesce(v.arrival,v.departure,l.fleet_source)),
+                'Inventory '||webos_helpdesk.relief_ref(coalesce(v.stock_arrival,v.stock_departure,l.stock_source)))]
+            FROM webos_helpdesk.relief_request r JOIN webos_helpdesk.relief_load l ON l.request=r.id
+            JOIN webos_helpdesk.relief_load_state v ON v.id=l.id JOIN webos_exchange.file_revision f ON f.revision=l.fleet_source
+            JOIN webos_fleet.fact_delivery_stop stop ON (stop.home,stop.item,stop.depot,stop.identity)=(f.owner_subject,f.item,l.depot,l.stop)
+                AND stop.since<=f.ordinal AND (stop.until IS NULL OR stop.until>f.ordinal) WHERE r.operation=p.id
+        UNION ALL SELECT 6,a.accepted_at::text||a.id,ARRAY['Shelter admission',r.id::text,'admitted',a.shelter,
+            NULL,a.quantity::text,NULL,NULL,NULL,NULL,NULL,a.notes]
+            FROM webos_helpdesk.relief_assignment d JOIN webos_helpdesk.relief_admission a ON a.duty=d.nonce
+            JOIN webos_helpdesk.relief_request r ON r.id=d.request WHERE r.operation=p.id
+        UNION ALL SELECT 7,e.added_at::text||e.id,ARRAY['Expense',e.id::text,NULL,NULL,NULL,NULL,NULL,NULL,NULL,p.currency,e.amount_minor::text,
+            e.description||' · Source '||webos_helpdesk.relief_ref(e.original)]
+            FROM webos_helpdesk.relief_expense e WHERE e.operation=p.id
+        UNION ALL SELECT 8,'1',ARRAY['Issued stock value',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,p.currency,v.issued::text,NULL]
+            FROM webos_helpdesk.relief_values v WHERE v.id=p.id
+        UNION ALL SELECT 8,'2',ARRAY['Stock value in transit',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,p.currency,v.in_transit::text,NULL]
+            FROM webos_helpdesk.relief_values v WHERE v.id=p.id
+        UNION ALL SELECT 8,'3',ARRAY['Documented expenses',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,p.currency,v.expense::text,NULL]
+            FROM webos_helpdesk.relief_values v WHERE v.id=p.id
+    )
+    SELECT convert_to(string_agg((SELECT string_agg(webos_helpdesk.relief_csv_field(f.value),',' ORDER BY f.n)
+            FROM unnest(rows.data) WITH ORDINALITY f(value,n)),E'\r\n' ORDER BY position,sort_key)||E'\r\n','UTF8')
+    FROM rows
+$$;
+
+CREATE TABLE webos_helpdesk.relief_handover_bundle (
+    handover uuid NOT NULL REFERENCES webos_helpdesk.relief_handover,
+    slot integer NOT NULL CHECK (slot>0),
+    offer uuid NOT NULL UNIQUE REFERENCES webos_exchange.offer,
+    PRIMARY KEY (handover,slot)
+);
+ALTER TABLE webos_helpdesk.relief_handover_bundle ENABLE ROW LEVEL SECURITY;
+
+CREATE FUNCTION webos_helpdesk.relief_publish(operation_id uuid,target uuid,outgoing_id uuid,incoming_id uuid,note text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text; p webos_helpdesk.relief_operation; prior webos_helpdesk.relief_handover; old_shift record; new_shift record;
+    body bytea; filename text:='Relief handover '||target||'.csv'; saved record; report bigint;
+    primary_offer uuid; expense_offer uuid; row record; batch integer;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    who:=webos_files.actor_for('replace');
+    SELECT * INTO p FROM webos_helpdesk.relief_operation o WHERE o.id=operation_id;
+    IF NOT webos_helpdesk.relief_coordinator(p,who) THEN
+        RAISE EXCEPTION 'Only the coordinator can publish a relief handover' USING ERRCODE='ER403'; END IF;
+    SELECT * INTO prior FROM webos_helpdesk.relief_handover h WHERE h.id=target;
+    IF FOUND THEN
+        IF (prior.operation,prior.outgoing,prior.incoming,prior.instruction) IS DISTINCT FROM (p.id,outgoing_id,incoming_id,note) THEN
+            RAISE EXCEPTION 'The handover was already filed with different details' USING ERRCODE='ER409'; END IF;
+        RETURN jsonb_build_object('id',prior.id,'receipt',webos_exchange.receipt(prior.offer));
+    END IF;
+    SELECT * INTO old_shift FROM webos_helpdesk.relief_shift_options(p) s WHERE s.id=outgoing_id;
+    SELECT * INTO new_shift FROM webos_helpdesk.relief_shift_options(p) s WHERE s.id=incoming_id;
+    IF old_shift.id IS NULL OR new_shift.id IS NULL OR old_shift.worker=new_shift.worker OR old_shift.starts>=new_shift.starts THEN
+        RAISE EXCEPTION 'Choose an outgoing shift and a later shift assigned to another worker' USING ERRCODE='ER422'; END IF;
+    body:=webos_helpdesk.relief_report(p,old_shift.person,new_shift.person,note);
+    SELECT f.* INTO STRICT saved FROM webos_files.accept_file(ARRAY[filename],NULL,body,encode(sha256(body),'hex'),NULL) f;
+    report:=webos_exchange.reference(who,saved.id,saved.ordinal);
+    INSERT INTO webos_exchange.offer(channel,sender,recipient,request_id,origin,label)
+        VALUES('relief',who,new_shift.worker,target,report,'Relief shift handover') RETURNING id INTO primary_offer;
+    INSERT INTO webos_exchange.payload VALUES(primary_offer,1,filename,report);
+    INSERT INTO webos_helpdesk.relief_handover(id,operation,outgoing,incoming,instruction,offer)
+        VALUES(target,p.id,outgoing_id,incoming_id,note,primary_offer);
+    -- Address every expense receipt in batches using the existing Files manifest limit.
+    FOR row IN SELECT e.*,((row_number() OVER (ORDER BY e.added_at,e.id)-1)/16+1)::integer AS packet,
+            ((row_number() OVER (ORDER BY e.added_at,e.id)-1)%16+1)::integer AS position,
+            lower(substring(l.name FROM '([.][a-zA-Z0-9]{1,8})$')) AS suffix
+        FROM webos_helpdesk.relief_expense e JOIN webos_exchange.file_revision f ON f.revision=e.original
+        LEFT JOIN webos_files.location l ON (l.subject,l.id)=(f.owner_subject,f.item)
+        WHERE e.operation=p.id ORDER BY e.added_at,e.id LOOP
+        IF batch IS DISTINCT FROM row.packet THEN
+            batch:=row.packet;
+            INSERT INTO webos_exchange.offer(channel,sender,recipient,request_id,origin,label)
+                VALUES('relief',who,new_shift.worker,gen_random_uuid(),report,'Relief expense receipts') RETURNING id INTO expense_offer;
+            INSERT INTO webos_helpdesk.relief_handover_bundle VALUES(target,batch,expense_offer);
+        END IF;
+        INSERT INTO webos_exchange.payload VALUES(expense_offer,row.position,
+            'Relief expense '||row.id||coalesce(row.suffix,'.bin'),row.original);
+    END LOOP;
+    RETURN jsonb_build_object('id',target,'receipt',webos_exchange.receipt(primary_offer));
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_receive(handover_id uuid,folder text[]) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text; p webos_helpdesk.relief_operation; h webos_helpdesk.relief_handover;
+    delivery uuid; manifest text; receipts jsonb:='[]';
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    who:=webos_files.actor_for('create');
+    SELECT * INTO h FROM webos_helpdesk.relief_handover v WHERE v.id=handover_id;
+    SELECT * INTO p FROM webos_helpdesk.relief_operation o WHERE o.id=h.operation;
+    IF NOT EXISTS(SELECT FROM webos_helpdesk.relief_shift_options(p) s WHERE (s.id,s.worker)=(h.incoming,who)) THEN
+        RAISE EXCEPTION 'Only the assigned incoming shift can accept this handover' USING ERRCODE='ER403'; END IF;
+    PERFORM webos_shifts.worker_shift(p.business,h.incoming,'read');
+    FOR delivery IN SELECT h.offer UNION ALL SELECT b.offer FROM webos_helpdesk.relief_handover_bundle b WHERE b.handover=h.id LOOP
+        manifest:=webos_exchange.receipt(delivery)->>'manifestSHA256';
+        receipts:=receipts||jsonb_build_array(webos_exchange.receive('relief',delivery,manifest,folder));
+    END LOOP;
+    RETURN receipts;
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_list() RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_files.actor_for('read');
+BEGIN
+    RETURN jsonb_build_object('organizations',coalesce((SELECT jsonb_agg(jsonb_build_object('id',b.id,'name',b.name) ORDER BY b.name)
+        FROM webos_business.workspace w JOIN webos_teams.business b ON b.id=w.business WHERE webos_helpdesk.relief_manager(b.id,who)),'[]'),
+        'operations',coalesce((SELECT jsonb_agg(jsonb_build_object('id',o.id,'title',o.title,'organization',b.name) ORDER BY o.opened_at DESC,o.id)
+        FROM webos_helpdesk.relief_operation o JOIN webos_teams.business b ON b.id=o.business
+        WHERE webos_helpdesk.relief_coordinator(o,who) OR webos_helpdesk.relief_affiliated(o.business,who)
+            OR EXISTS(SELECT FROM webos_helpdesk.relief_request r WHERE (r.operation,r.resident)=(o.id,who))),'[]'));
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_open(operation_id uuid) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_files.actor_for('read'); p webos_helpdesk.relief_operation; manage boolean; resident boolean;
+BEGIN
+    SELECT * INTO p FROM webos_helpdesk.relief_operation o WHERE o.id=operation_id;
+    manage:=webos_helpdesk.relief_coordinator(p,who);
+    resident:=webos_helpdesk.relief_affiliated(p.business,who);
+    IF NOT manage AND NOT resident AND NOT EXISTS(SELECT FROM webos_helpdesk.relief_request r WHERE (r.operation,r.resident)=(p.id,who)) THEN
+        RAISE EXCEPTION 'This relief operation is unavailable to your account' USING ERRCODE='ER403'; END IF;
+    RETURN jsonb_build_object('id',p.id,'title',p.title,'instructions',p.instructions,'currency',p.currency,
+        'manager',manage,'resident',resident AND NOT manage,
+        'requests',coalesce((SELECT jsonb_agg(webos_helpdesk.relief_case(r) ORDER BY r.submitted_at,r.id)
+            FROM webos_helpdesk.relief_request r WHERE r.operation=p.id AND (manage OR r.resident=who)),'[]'),
+        'shifts',CASE WHEN manage THEN coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.starts,s.id)
+            FROM webos_helpdesk.relief_shift_options(p) s),'[]') END,
+        'costs',CASE WHEN manage THEN jsonb_build_object('issued',v.issued::text,'transit',v.in_transit::text,'expense',v.expense::text,
+            'receipts',coalesce((SELECT jsonb_agg(jsonb_build_object('id',e.id,'title',e.description,'amount',e.amount_minor::text,
+                'revision',webos_helpdesk.relief_ref(e.original)) ORDER BY e.added_at,e.id)
+                FROM webos_helpdesk.relief_expense e WHERE e.operation=p.id),'[]')) END,
+        'handovers',CASE WHEN manage THEN coalesce((SELECT jsonb_agg(jsonb_build_object('id',h.id,'instruction',h.instruction,
+            'recipient',webos_business.wallet_name(o.recipient),'receipt',webos_exchange.receipt(h.offer)) ORDER BY o.issued_at,h.id)
+            FROM webos_helpdesk.relief_handover h JOIN webos_exchange.offer o ON o.id=h.offer WHERE h.operation=p.id),'[]') END)
+    FROM webos_helpdesk.relief_values v WHERE v.id=p.id;
+END $$;
+
+CREATE FUNCTION webos_helpdesk.relief_worker(need_kind text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_teams.actor('read');
+BEGIN
+    PERFORM webos_shifts.admit(who);
+    RETURN jsonb_build_object('requests',coalesce((SELECT jsonb_agg(webos_helpdesk.relief_case(r)||jsonb_build_object(
+        'operation',p.title) ORDER BY r.submitted_at,r.id)
+        FROM webos_helpdesk.relief_request r JOIN webos_helpdesk.relief_operation p ON p.id=r.operation
+        JOIN webos_helpdesk.relief_current_assignment d ON d.request=r.id
+        WHERE r.kind=need_kind AND EXISTS(SELECT FROM webos_helpdesk.relief_shift_options(p) s WHERE (s.id,s.worker)=(d.shift,who))),'[]'),
+      'handovers',CASE WHEN need_kind='shelter' THEN coalesce((SELECT jsonb_agg(jsonb_build_object('id',h.id,'operation',p.title,
+            'instruction',h.instruction,'issued',o.issued_at,'receipt',webos_exchange.receipt(h.offer),
+            'expenses',coalesce((SELECT jsonb_agg(webos_exchange.receipt(b.offer) ORDER BY b.slot)
+                FROM webos_helpdesk.relief_handover_bundle b WHERE b.handover=h.id),'[]')) ORDER BY o.issued_at DESC,h.id)
+            FROM webos_helpdesk.relief_handover h JOIN webos_helpdesk.relief_operation p ON p.id=h.operation
+            JOIN webos_exchange.offer o ON o.id=h.offer AND o.recipient=who
+            WHERE EXISTS(SELECT FROM webos_helpdesk.relief_shift_options(p) s WHERE (s.id,s.worker)=(h.incoming,who))),'[]') END);
+END $$;
+
+REVOKE ALL ON FUNCTION webos_helpdesk.relief_manager(uuid,text),webos_helpdesk.relief_affiliated(uuid,text),
+    webos_helpdesk.relief_coordinator(webos_helpdesk.relief_operation,text),webos_helpdesk.relief_ref(bigint),
+    webos_helpdesk.relief_shift_options(webos_helpdesk.relief_operation),webos_helpdesk.relief_book(webos_helpdesk.relief_operation,uuid,text),
+    webos_helpdesk.relief_fleet_state(text,uuid,bigint,text,text[]),webos_helpdesk.relief_open_operation(uuid,uuid,text,text,text),
+    webos_helpdesk.relief_file_request(uuid,uuid,text,text,text,integer,text),webos_helpdesk.relief_assign(uuid,uuid,uuid,text),
+    webos_helpdesk.relief_admit(uuid,uuid,text,integer,text),webos_helpdesk.relief_load_options(uuid,uuid,text,uuid,text),
+    webos_helpdesk.relief_plan_load(uuid,uuid,integer,uuid,text,text,text[],uuid,text,text,text),
+    webos_helpdesk.relief_store_edition(webos_files.current_app_project,jsonb,text,timestamptz,bigint),
+    webos_helpdesk.relief_fleet_event(webos_files.current_app_project,webos_helpdesk.relief_load,uuid,text,text,text,timestamptz),
+    webos_helpdesk.relief_transfer(jsonb,text,text,integer,bigint),
+    webos_helpdesk.relief_stock_event(webos_files.current_app_project,webos_helpdesk.relief_load,text,uuid,text,text,text,text,timestamptz),
+    webos_helpdesk.relief_move(uuid,uuid,text,text),webos_helpdesk.relief_case(webos_helpdesk.relief_request),
+    webos_helpdesk.relief_expense_add(uuid,uuid,text,bigint,text[],text),webos_helpdesk.relief_csv_field(text),
+    webos_helpdesk.relief_report(webos_helpdesk.relief_operation,text,text,text),webos_helpdesk.relief_publish(uuid,uuid,uuid,uuid,text),
+    webos_helpdesk.relief_receive(uuid,text[]),webos_helpdesk.relief_list(),webos_helpdesk.relief_open(uuid),webos_helpdesk.relief_worker(text) FROM PUBLIC;
+
+GRANT EXECUTE ON FUNCTION webos_helpdesk.relief_open_operation(uuid,uuid,text,text,text),
+    webos_helpdesk.relief_file_request(uuid,uuid,text,text,text,integer,text),webos_helpdesk.relief_assign(uuid,uuid,uuid,text),
+    webos_helpdesk.relief_admit(uuid,uuid,text,integer,text),webos_helpdesk.relief_load_options(uuid,uuid,text,uuid,text),
+    webos_helpdesk.relief_plan_load(uuid,uuid,integer,uuid,text,text,text[],uuid,text,text,text),
+    webos_helpdesk.relief_move(uuid,uuid,text,text),webos_helpdesk.relief_expense_add(uuid,uuid,text,bigint,text[],text),
+    webos_helpdesk.relief_publish(uuid,uuid,uuid,uuid,text),webos_helpdesk.relief_receive(uuid,text[]),webos_helpdesk.relief_list(),
+    webos_helpdesk.relief_open(uuid),webos_helpdesk.relief_worker(text) TO :"files_role";
+
+COMMIT;

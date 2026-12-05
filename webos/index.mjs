@@ -17,6 +17,8 @@ export function mount(host) {
     if (!context.valid() || controller.signal.aborted) return;
     const {installResidentRepairs} = await import('./resident-repairs.mjs');
     installResidentRepairs(view, context, controller.signal, 'resident');
+    const {installEmergencyRelief} = await import('./emergency-relief.mjs');
+    installEmergencyRelief(view,context,controller.signal,host);
     const {installTeamProjects} = await import('./team-projects.mjs');
     await installTeamProjects(view, context, controller.signal, manifest);
   }).catch(error => {
