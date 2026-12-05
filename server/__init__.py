@@ -44,6 +44,21 @@ RELIEF_FIELDS = {
 RELIEF_READS = ('relief-list','relief-open','relief-worker','relief-load-options')
 RELIEF_TEXT = {'title':160,'instructions':1000,'location':200,'note':500}
 RELIEF_ERRORS = {'ER403':web.HTTPForbidden,'ER409':web.HTTPConflict,'ER422':web.HTTPUnprocessableEntity}
+INCIDENT_COMMANDS = {
+    'incident-list': ('incident_list', ()),
+    'incident-open': ('incident_open', ('incident',)),
+    'incident-create': ('incident_create', ('target', 'business', 'scope', 'title', 'location', 'statement')),
+    'incident-attach': ('incident_photo_add', ('incident', 'task', 'target', 'path', 'revision')),
+    'incident-photo': ('incident_photo_open', ('incident', 'photo')),
+    'incident-route': ('incident_route', ('incident', 'target', 'reviewer', 'note')),
+    'incident-assign': ('incident_assign', ('incident', 'target', 'worker', 'instructions')),
+    'incident-cancel': ('incident_cancel', ('incident', 'task', 'reason')),
+    'incident-respond': ('incident_respond', ('incident', 'task', 'target', 'statement')),
+    'incident-release': ('incident_release_summary', ('incident', 'target', 'client', 'title', 'summary')),
+}
+INCIDENT_READS = {'incident-list', 'incident-open', 'incident-photo'}
+INCIDENT_TEXT_LIMITS = {'title': 120, 'location': 200, 'statement': 4000, 'summary': 4000,
+                        'note': 2000, 'instructions': 2000, 'reason': 2000}
 
 
 def identifier(value):
@@ -59,6 +74,38 @@ def identifier(value):
 def project_revision(project, value):
     if not isinstance(value, str) or not re.fullmatch(re.escape(project) + r'\.[1-9][0-9]{0,18}', value):
         raise Denied('Expected the accepted project revision')
+
+
+def incident_value(operation, field, value):
+    if field == 'task' and operation == 'incident-attach' and value is None:
+        return None
+    if field in ('target', 'incident', 'business', 'scope', 'task', 'photo'):
+        return identifier(value)
+    if field in ('reviewer', 'worker', 'client') and isinstance(value, str) and value.startswith('user:'):
+        return 'user:' + identifier(value[5:])
+    if field == 'revision' and isinstance(value, str):
+        project_revision(identifier(value.partition('.')[0]), value)
+        return value
+    if field == 'path':
+        names = list(parts(value))
+        if names:
+            return names
+    if field in INCIDENT_TEXT_LIMITS and isinstance(value, str):
+        controls = r'[\x00-\x1f\x7f]' if field in ('title', 'location') else r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
+        if value.strip() and len(value) <= INCIDENT_TEXT_LIMITS[field] and not re.search(controls, value):
+            return value
+    raise Denied('Check the incident form')
+
+
+def incident_request(store, principal, request):
+    operation = request['operation']
+    function, fields = INCIDENT_COMMANDS[operation]
+    exact(request, ('resource', 'operation', *fields))
+    arguments = [incident_value(operation, field, request[field]) for field in fields]
+    placeholders = ','.join('%s' for _ in fields)
+    transaction = store.tree if operation in INCIDENT_READS else store.mutation
+    with transaction(principal) as db:
+        return db.execute(f'SELECT webos_helpdesk.{function}({placeholders})', arguments).fetchone()[0]
 
 
 def repair_value(field, value):
@@ -200,6 +247,8 @@ def dispatch(store, principal, request):
         return repair_request(store, principal, request)
     if operation in RELIEF_FIELDS:
         return relief_request(store, principal, request)
+    if operation in INCIDENT_COMMANDS:
+        return incident_request(store, principal, request)
     if operation in TEAM_FIELDS or operation in TEAM_CATALOG_FIELDS:
         return dispatch_project(store, principal, request, app='help-desk', catalog_projects=True)
     raise Denied('Unknown Help Desk command')

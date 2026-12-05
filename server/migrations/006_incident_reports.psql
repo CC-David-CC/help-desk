@@ -1,0 +1,413 @@
+BEGIN;
+
+CREATE TABLE webos_helpdesk.incident_case (
+    id uuid PRIMARY KEY, business uuid NOT NULL, scope uuid NOT NULL,
+    reporter text NOT NULL REFERENCES webos_identity.subject,
+    title text NOT NULL CHECK(length(btrim(title)) BETWEEN 1 AND 120),
+    location text NOT NULL CHECK(length(btrim(location)) BETWEEN 1 AND 200),
+    statement text NOT NULL CHECK(length(btrim(statement)) BETWEEN 1 AND 4000),
+    original bigint NOT NULL UNIQUE REFERENCES webos_exchange.file_revision,
+    filed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    FOREIGN KEY(business,scope) REFERENCES webos_business.scope
+);
+CREATE TABLE webos_helpdesk.incident_review (
+    incident uuid PRIMARY KEY REFERENCES webos_helpdesk.incident_case,
+    id uuid NOT NULL UNIQUE, supervisor text NOT NULL REFERENCES webos_identity.subject,
+    reviewer text NOT NULL REFERENCES webos_identity.subject,
+    note text NOT NULL CHECK(length(btrim(note)) BETWEEN 1 AND 2000),
+    assigned_at timestamptz NOT NULL DEFAULT clock_timestamp(), CHECK(supervisor<>reviewer)
+);
+CREATE TABLE webos_helpdesk.incident_followup (
+    id uuid PRIMARY KEY, incident uuid NOT NULL REFERENCES webos_helpdesk.incident_review,
+    reviewer text NOT NULL REFERENCES webos_identity.subject, worker text NOT NULL REFERENCES webos_identity.subject,
+    instructions text NOT NULL CHECK(length(btrim(instructions)) BETWEEN 1 AND 2000),
+    assigned_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    canceled_at timestamptz, canceled_by text REFERENCES webos_identity.subject, reason text,
+    UNIQUE(incident,id), CHECK(reviewer<>worker),
+    CHECK((canceled_at IS NULL)=(canceled_by IS NULL) AND (canceled_at IS NULL)=(reason IS NULL))
+);
+CREATE TABLE webos_helpdesk.incident_response (
+    followup uuid PRIMARY KEY REFERENCES webos_helpdesk.incident_followup,
+    id uuid NOT NULL UNIQUE, worker text NOT NULL REFERENCES webos_identity.subject,
+    statement text NOT NULL CHECK(length(btrim(statement)) BETWEEN 1 AND 4000),
+    original bigint NOT NULL UNIQUE REFERENCES webos_exchange.file_revision,
+    signed_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE webos_helpdesk.incident_photo (
+    id uuid PRIMARY KEY, incident uuid NOT NULL REFERENCES webos_helpdesk.incident_case,
+    followup uuid, actor text NOT NULL REFERENCES webos_identity.subject,
+    original bigint NOT NULL REFERENCES webos_exchange.file_revision, digest text NOT NULL REFERENCES webos_files.content,
+    filename text NOT NULL, mime text NOT NULL CHECK(mime IN ('image/jpeg','image/png','image/webp')),
+    attached_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    FOREIGN KEY(incident,followup) REFERENCES webos_helpdesk.incident_followup(incident,id),
+    UNIQUE NULLS NOT DISTINCT(incident,followup,digest)
+);
+CREATE TABLE webos_helpdesk.incident_release (
+    incident uuid PRIMARY KEY REFERENCES webos_helpdesk.incident_review,
+    id uuid NOT NULL UNIQUE, reviewer text NOT NULL REFERENCES webos_identity.subject,
+    client text NOT NULL REFERENCES webos_identity.subject,
+    title text NOT NULL CHECK(length(btrim(title)) BETWEEN 1 AND 120),
+    summary text NOT NULL CHECK(length(btrim(summary)) BETWEEN 1 AND 4000),
+    original bigint NOT NULL UNIQUE REFERENCES webos_exchange.file_revision,
+    offer uuid NOT NULL UNIQUE REFERENCES webos_exchange.offer,
+    released_at timestamptz NOT NULL DEFAULT clock_timestamp(), CHECK(reviewer<>client)
+);
+ALTER TABLE webos_helpdesk.incident_case ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.incident_review ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.incident_followup ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.incident_response ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.incident_photo ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.incident_release ENABLE ROW LEVEL SECURITY;
+
+CREATE FUNCTION webos_helpdesk.incident_actor(permission text) RETURNS text
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_files.actor_for(permission);
+BEGIN
+    IF NOT webos_files.app_available_to('help-desk',who) THEN
+        RAISE EXCEPTION 'Help Desk unavailable' USING ERRCODE='42501'; END IF;
+    RETURN who;
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_role(c webos_helpdesk.incident_case,who text) RETURNS text
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT CASE WHEN c.id IS NULL THEN NULL
+        WHEN webos_business.owns(c.business,who) OR webos_business.allowed(c.business,c.scope,who,'manage') THEN 'supervisor'
+        WHEN webos_business.allowed(c.business,c.scope,who,'review')
+            AND EXISTS(SELECT FROM webos_helpdesk.incident_review r WHERE (r.incident,r.reviewer)=(c.id,who)) THEN 'reviewer'
+        WHEN webos_business.allowed(c.business,c.scope,who,'work') AND c.reporter=who THEN 'reporter'
+        WHEN webos_business.allowed(c.business,c.scope,who,'work') AND EXISTS(
+            SELECT FROM webos_helpdesk.incident_followup f WHERE (f.incident,f.worker)=(c.id,who)
+            AND f.canceled_at IS NULL) THEN 'worker' END
+$$;
+
+CREATE FUNCTION webos_helpdesk.incident_access(case_id uuid,who text,needed text DEFAULT NULL)
+RETURNS webos_helpdesk.incident_case LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
+DECLARE c webos_helpdesk.incident_case; role_name text;
+BEGIN
+    SELECT * INTO c FROM webos_helpdesk.incident_case WHERE id=case_id;
+    role_name:=webos_helpdesk.incident_role(c,who);
+    IF role_name IS NULL OR (needed IS NOT NULL AND role_name<>needed) THEN
+        RAISE EXCEPTION 'Incident unavailable for this role' USING ERRCODE='42501'; END IF;
+    RETURN c;
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_require_open(case_id uuid) RETURNS void LANGUAGE plpgsql STABLE SET search_path=pg_catalog AS $$
+BEGIN
+    IF EXISTS(SELECT FROM webos_helpdesk.incident_release WHERE incident=case_id) THEN
+        RAISE EXCEPTION 'The client summary has already been released' USING ERRCODE='WF409'; END IF;
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_people(c webos_helpdesk.incident_case,duty text)
+RETURNS TABLE(id text,name text) LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT DISTINCT a.subject,a.username
+    FROM webos_business.appointment p JOIN webos_identity.account a ON a.subject=p.person AND NOT a.disabled
+    WHERE p.business=c.business AND p.scope IN(c.scope,c.business) AND p.duty=incident_people.duty AND p.until_at IS NULL
+        AND NOT webos_business.owns(c.business,a.subject) AND NOT webos_business.allowed(c.business,c.scope,a.subject,'manage')
+        AND (incident_people.duty<>'review' OR a.subject<>c.reporter)
+        AND NOT EXISTS(SELECT FROM webos_helpdesk.incident_review r WHERE (r.incident,r.reviewer)=(c.id,a.subject))
+        AND webos_files.app_available_to('help-desk',a.subject)
+$$;
+
+CREATE FUNCTION webos_helpdesk.incident_clients(c webos_helpdesk.incident_case,who text)
+RETURNS TABLE(id text,name text) LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+    SELECT a.subject,a.username FROM webos_business.affiliation f JOIN webos_identity.account a ON a.subject=f.person AND NOT a.disabled
+    WHERE f.business=c.business AND f.relationship='customer' AND f.until_at IS NULL AND a.subject<>who
+        AND webos_files.app_available_to('records',a.subject)
+$$;
+
+CREATE FUNCTION webos_helpdesk.incident_store_original(who text,filename text,content bytea) RETURNS bigint
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE saved record;
+BEGIN
+    SELECT * INTO STRICT saved FROM webos_files.accept_file(ARRAY[filename],NULL,content,encode(sha256(content),'hex'),NULL);
+    RETURN webos_exchange.reference(who,saved.id,saved.ordinal);
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_create(target uuid,team uuid,site uuid,title_value text,area text,statement_text text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_helpdesk.incident_actor('create'); prior webos_helpdesk.incident_case; ref bigint;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    IF NOT EXISTS(SELECT FROM webos_business.scope s WHERE (s.business,s.id)=(team,site))
+        OR NOT webos_business.allowed(team,site,who,'work') THEN
+        RAISE EXCEPTION 'Choose an appointed site for the worker report' USING ERRCODE='42501'; END IF;
+    SELECT * INTO prior FROM webos_helpdesk.incident_case WHERE id=target;
+    IF FOUND THEN
+        IF (prior.business,prior.scope,prior.reporter,prior.title,prior.location,prior.statement)
+            IS DISTINCT FROM (team,site,who,btrim(title_value),btrim(area),statement_text) THEN
+            RAISE EXCEPTION 'That incident reference already exists' USING ERRCODE='WF409'; END IF;
+    ELSE
+        ref:=webos_helpdesk.incident_store_original(who,'Incident statement '||target||'.txt',convert_to(statement_text,'UTF8'));
+        INSERT INTO webos_helpdesk.incident_case(id,business,scope,reporter,title,location,statement,original)
+            VALUES(target,team,site,who,btrim(title_value),btrim(area),statement_text,ref) RETURNING * INTO prior;
+    END IF;
+    RETURN jsonb_build_object('id',prior.id,'filedAt',prior.filed_at,
+        'statementRevision',(SELECT token FROM webos_exchange.revision_info WHERE revision=prior.original));
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_photo_mime(body bytea,filename text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+    SELECT CASE
+        WHEN filename ~* '\.png$' AND substring(body FROM 1 FOR 8)=decode('89504e470d0a1a0a','hex') THEN 'image/png'
+        WHEN filename ~* '\.jpe?g$' AND substring(body FROM 1 FOR 3)=decode('ffd8ff','hex') THEN 'image/jpeg'
+        WHEN filename ~* '\.webp$' AND substring(body FROM 1 FOR 4)=decode('52494646','hex')
+            AND substring(body FROM 9 FOR 4)=decode('57454250','hex') THEN 'image/webp' END
+$$;
+
+CREATE FUNCTION webos_helpdesk.incident_photo_add(case_id uuid,task_id uuid,target uuid,names text[],expected text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_helpdesk.incident_actor('create'); c webos_helpdesk.incident_case;
+    p webos_helpdesk.incident_photo; f record; ref bigint; photo_type text; filename_value text:=names[cardinality(names)];
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    c:=webos_helpdesk.incident_access(case_id,who);
+    IF NOT ((task_id IS NULL AND c.reporter=who) OR EXISTS(SELECT FROM webos_helpdesk.incident_followup f
+        WHERE (f.incident,f.id,f.worker)=(case_id,task_id,who) AND f.canceled_at IS NULL)) THEN
+        RAISE EXCEPTION 'Only the reporting worker or assigned follow-up worker can attach originals' USING ERRCODE='42501'; END IF;
+    SELECT * INTO p FROM webos_helpdesk.incident_photo WHERE id=target;
+    IF FOUND THEN
+        IF (p.incident,p.followup,p.actor,p.filename) IS DISTINCT FROM (c.id,task_id,who,filename_value)
+            OR NOT EXISTS(SELECT FROM webos_exchange.revision_info s WHERE s.revision=p.original AND s.token=expected) THEN
+            RAISE EXCEPTION 'That photograph reference already exists' USING ERRCODE='WF409'; END IF;
+    ELSE
+        PERFORM webos_helpdesk.incident_require_open(case_id);
+        IF EXISTS(SELECT FROM webos_helpdesk.incident_response r WHERE r.followup=task_id) THEN
+            RAISE EXCEPTION 'The follow-up statement is already signed' USING ERRCODE='WF409'; END IF;
+        ref:=webos_exchange.current_reference(who,names,expected);
+        SELECT r.digest,r.size INTO STRICT f FROM webos_exchange.revision_info r WHERE r.revision=ref;
+        IF f.size NOT BETWEEN 16 AND 8388608 THEN
+            RAISE EXCEPTION 'Choose a photo up to 8 MiB' USING ERRCODE='22023'; END IF;
+        SELECT webos_helpdesk.incident_photo_mime(b.bytes,filename_value) INTO photo_type FROM webos_files.content b WHERE b.digest=f.digest;
+        IF photo_type IS NULL THEN
+            RAISE EXCEPTION 'Choose a JPEG, PNG or WebP original' USING ERRCODE='22023'; END IF;
+        SELECT * INTO p FROM webos_helpdesk.incident_photo x WHERE x.incident=case_id AND x.followup IS NOT DISTINCT FROM task_id AND x.digest=f.digest;
+        IF NOT FOUND THEN
+            IF (SELECT count(*) FROM webos_helpdesk.incident_photo x WHERE x.incident=case_id)>=24 THEN
+                RAISE EXCEPTION 'This incident already holds 24 photographs' USING ERRCODE='WF409'; END IF;
+            INSERT INTO webos_helpdesk.incident_photo(id,incident,followup,actor,original,digest,filename,mime)
+                VALUES(target,c.id,task_id,who,ref,f.digest,filename_value,photo_type) RETURNING * INTO p;
+        END IF;
+    END IF;
+    RETURN jsonb_build_object('id',p.id,'sha256',p.digest,'attachedAt',p.attached_at);
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_photo_open(case_id uuid,photo_id uuid) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_helpdesk.incident_actor('read'); c webos_helpdesk.incident_case;
+    p webos_helpdesk.incident_photo; role_name text; content bytea;
+BEGIN
+    c:=webos_helpdesk.incident_access(case_id,who);
+    role_name:=webos_helpdesk.incident_role(c,who);
+    SELECT * INTO p FROM webos_helpdesk.incident_photo x WHERE (x.incident,x.id)=(c.id,photo_id);
+    IF p.id IS NULL OR (role_name NOT IN ('reviewer','supervisor') AND p.followup IS NOT NULL AND p.actor<>who) THEN
+        RAISE EXCEPTION 'Photograph unavailable for this role' USING ERRCODE='42501'; END IF;
+    SELECT b.bytes INTO STRICT content FROM webos_files.content b WHERE b.digest=p.digest;
+    RETURN jsonb_build_object('name',p.filename,'type',p.mime,'sha256',p.digest,'data',encode(content,'base64'));
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_route(case_id uuid,target uuid,reviewer_id text,note_text text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_helpdesk.incident_actor('create'); c webos_helpdesk.incident_case; prior webos_helpdesk.incident_review;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    c:=webos_helpdesk.incident_access(case_id,who,'supervisor');
+    SELECT * INTO prior FROM webos_helpdesk.incident_review r WHERE r.incident=c.id;
+    IF FOUND THEN
+        IF (prior.supervisor,prior.reviewer,prior.note) IS DISTINCT FROM (who,reviewer_id,note_text) THEN
+            RAISE EXCEPTION 'This incident already has a signed routing decision' USING ERRCODE='WF409'; END IF;
+    ELSE
+        IF NOT EXISTS(SELECT FROM webos_helpdesk.incident_people(c,'review') a WHERE a.id=reviewer_id) THEN
+            RAISE EXCEPTION 'Choose an independent reviewer appointed for this site' USING ERRCODE='42501'; END IF;
+        INSERT INTO webos_helpdesk.incident_review(incident,id,supervisor,reviewer,note)
+            VALUES(c.id,target,who,reviewer_id,note_text) RETURNING * INTO prior;
+    END IF;
+    RETURN jsonb_build_object('id',prior.id,'assignedAt',prior.assigned_at);
+EXCEPTION WHEN unique_violation THEN
+    RAISE EXCEPTION 'That routing reference already exists' USING ERRCODE='WF409';
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_assign(case_id uuid,target uuid,worker_id text,instructions_text text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_helpdesk.incident_actor('create'); c webos_helpdesk.incident_case; prior webos_helpdesk.incident_followup;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    c:=webos_helpdesk.incident_access(case_id,who,'reviewer');
+    SELECT * INTO prior FROM webos_helpdesk.incident_followup f WHERE f.id=target;
+    IF FOUND THEN
+        IF (prior.incident,prior.reviewer,prior.worker,prior.instructions) IS DISTINCT FROM (case_id,who,worker_id,instructions_text) THEN
+            RAISE EXCEPTION 'That follow-up reference already exists' USING ERRCODE='WF409'; END IF;
+    ELSE
+        PERFORM webos_helpdesk.incident_require_open(c.id);
+        IF NOT EXISTS(SELECT FROM webos_helpdesk.incident_people(c,'work') a WHERE a.id=worker_id) THEN
+            RAISE EXCEPTION 'Choose a worker appointed for this site' USING ERRCODE='42501'; END IF;
+        IF EXISTS(SELECT FROM webos_helpdesk.incident_followup f WHERE (f.incident,f.worker,f.instructions)=(c.id,worker_id,instructions_text)
+            AND f.canceled_at IS NULL AND NOT EXISTS(SELECT FROM webos_helpdesk.incident_response r WHERE r.followup=f.id)) THEN
+            RAISE EXCEPTION 'The selected worker already has this open follow-up' USING ERRCODE='WF409'; END IF;
+        INSERT INTO webos_helpdesk.incident_followup(id,incident,reviewer,worker,instructions)
+            VALUES(target,c.id,who,worker_id,instructions_text) RETURNING * INTO prior;
+    END IF;
+    RETURN jsonb_build_object('id',prior.id,'assignedAt',prior.assigned_at);
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_cancel(case_id uuid,task_id uuid,why text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_helpdesk.incident_actor('create'); c webos_helpdesk.incident_case; prior webos_helpdesk.incident_followup;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    c:=webos_helpdesk.incident_access(case_id,who,'reviewer');
+    SELECT * INTO prior FROM webos_helpdesk.incident_followup f WHERE (f.incident,f.id)=(case_id,task_id);
+    IF NOT FOUND THEN RAISE EXCEPTION 'Follow-up unavailable for this incident' USING ERRCODE='42501'; END IF;
+    IF prior.canceled_at IS NOT NULL THEN
+        IF (prior.canceled_by,prior.reason) IS DISTINCT FROM (who,why) THEN
+            RAISE EXCEPTION 'This cancellation was already signed' USING ERRCODE='WF409'; END IF;
+    ELSE
+        PERFORM webos_helpdesk.incident_require_open(c.id);
+        IF EXISTS(SELECT FROM webos_helpdesk.incident_response r WHERE r.followup=task_id) THEN
+            RAISE EXCEPTION 'The signed follow-up cannot be canceled' USING ERRCODE='WF409'; END IF;
+        UPDATE webos_helpdesk.incident_followup SET canceled_at=clock_timestamp(),canceled_by=who,reason=why WHERE id=task_id
+            RETURNING * INTO prior;
+    END IF;
+    RETURN jsonb_build_object('id',task_id,'canceledAt',prior.canceled_at);
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_respond(case_id uuid,task_id uuid,target uuid,statement_text text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_helpdesk.incident_actor('create'); c webos_helpdesk.incident_case;
+    prior webos_helpdesk.incident_response; ref bigint;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    c:=webos_helpdesk.incident_access(case_id,who);
+    IF NOT EXISTS(SELECT FROM webos_helpdesk.incident_followup f
+        WHERE (f.incident,f.id,f.worker)=(c.id,task_id,who) AND f.canceled_at IS NULL) THEN
+        RAISE EXCEPTION 'The assigned worker must sign this follow-up' USING ERRCODE='42501'; END IF;
+    SELECT * INTO prior FROM webos_helpdesk.incident_response r WHERE r.followup=task_id;
+    IF FOUND THEN
+        IF (prior.worker,prior.statement) IS DISTINCT FROM (who,statement_text) THEN
+            RAISE EXCEPTION 'This follow-up statement is already signed' USING ERRCODE='WF409'; END IF;
+    ELSE
+        PERFORM webos_helpdesk.incident_require_open(c.id);
+        ref:=webos_helpdesk.incident_store_original(who,'Incident follow-up '||task_id||'.txt',convert_to(statement_text,'UTF8'));
+        INSERT INTO webos_helpdesk.incident_response(followup,id,worker,statement,original)
+            VALUES(task_id,target,who,statement_text,ref) RETURNING * INTO prior;
+    END IF;
+    RETURN jsonb_build_object('id',prior.id,'signedAt',prior.signed_at,
+        'statementRevision',(SELECT token FROM webos_exchange.revision_info WHERE revision=prior.original));
+EXCEPTION WHEN unique_violation THEN
+    RAISE EXCEPTION 'That follow-up signature reference already exists' USING ERRCODE='WF409';
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_release_summary(case_id uuid,target uuid,client_id text,title_text text,summary_text text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_helpdesk.incident_actor('create'); c webos_helpdesk.incident_case; prior webos_helpdesk.incident_release;
+    filename text; content bytea; summary_ref bigint; edition text; delivery jsonb;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    c:=webos_helpdesk.incident_access(case_id,who,'reviewer');
+    SELECT * INTO prior FROM webos_helpdesk.incident_release r WHERE r.incident=c.id;
+    IF FOUND THEN
+        IF (prior.reviewer,prior.client,prior.title,prior.summary) IS DISTINCT FROM (who,client_id,btrim(title_text),summary_text) THEN
+            RAISE EXCEPTION 'A different client summary has already been released' USING ERRCODE='WF409'; END IF;
+        RETURN webos_exchange.receipt(prior.offer);
+    END IF;
+    IF NOT EXISTS(SELECT FROM webos_helpdesk.incident_clients(c,who) a WHERE a.id=client_id) THEN
+        RAISE EXCEPTION 'Choose a current customer of this business with Records access' USING ERRCODE='42501'; END IF;
+    IF EXISTS(SELECT FROM webos_helpdesk.incident_followup f WHERE f.incident=c.id AND f.canceled_at IS NULL
+        AND NOT EXISTS(SELECT FROM webos_helpdesk.incident_response r WHERE r.followup=f.id)) THEN
+        RAISE EXCEPTION 'Complete or cancel the open follow-up before release' USING ERRCODE='WF409'; END IF;
+    PERFORM webos_records.exchange_actor();
+    filename:='Client incident summary '||c.id||'.csv';
+    -- The client document contains only the approved fields. Internal statements,
+    -- photos, routing notes and storage references never enter the delivery.
+    content:=convert_to('Field,Value'||E'\r\n'||'Reference,'||c.id||E'\r\n'||'Title,'||
+        webos_property.vacant_csv_cell(btrim(title_text))||E'\r\n'||'Approved summary,'||
+        webos_property.vacant_csv_cell(summary_text)||E'\r\n','UTF8');
+    summary_ref:=webos_helpdesk.incident_store_original(who,filename,content);
+    SELECT token INTO STRICT edition FROM webos_exchange.revision_info WHERE revision=summary_ref;
+    delivery:=webos_exchange.issue('records',target,client_id,btrim(title_text),ARRAY[filename],edition,
+        jsonb_build_array(jsonb_build_object('path',jsonb_build_array(filename),'revision',edition)));
+    INSERT INTO webos_helpdesk.incident_release(incident,id,reviewer,client,title,summary,original,offer)
+        VALUES(c.id,target,who,client_id,btrim(title_text),summary_text,summary_ref,(delivery->>'id')::uuid);
+    RETURN delivery;
+EXCEPTION WHEN unique_violation THEN
+    RAISE EXCEPTION 'That client release reference already exists' USING ERRCODE='WF409';
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_list() RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_helpdesk.incident_actor('read');
+BEGIN
+    RETURN jsonb_build_object('sites',(
+        SELECT coalesce(jsonb_agg(jsonb_build_object('business',s.business,'id',s.id,
+            'name',t.name||' · '||s.name) ORDER BY t.name,s.name),'[]')
+        FROM webos_business.scope s JOIN webos_teams.business t ON t.id=s.business
+        WHERE webos_business.allowed(s.business,s.id,who,'work')),
+        'cases',(
+        SELECT coalesce(jsonb_agg(jsonb_build_object('id',c.id,'title',c.title,'site',s.name,'location',c.location,
+            'business',t.name,'filedAt',c.filed_at,'status',CASE WHEN rel.incident IS NOT NULL THEN 'Client summary released'
+                WHEN rev.incident IS NOT NULL THEN 'Under review' ELSE 'Awaiting supervisor routing' END) ORDER BY c.filed_at DESC),'[]')
+        FROM webos_helpdesk.incident_case c JOIN webos_business.scope s ON (s.business,s.id)=(c.business,c.scope)
+        JOIN webos_teams.business t ON t.id=c.business
+        LEFT JOIN webos_helpdesk.incident_review rev ON rev.incident=c.id LEFT JOIN webos_helpdesk.incident_release rel ON rel.incident=c.id
+        WHERE webos_helpdesk.incident_role(c,who) IS NOT NULL));
+END $$;
+
+CREATE FUNCTION webos_helpdesk.incident_open(case_id uuid) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_helpdesk.incident_actor('read'); c webos_helpdesk.incident_case; r webos_helpdesk.incident_review;
+    released webos_helpdesk.incident_release; role_name text; can_review boolean;
+BEGIN
+    c:=webos_helpdesk.incident_access(case_id,who);
+    role_name:=webos_helpdesk.incident_role(c,who);
+    can_review:=role_name IN ('supervisor','reviewer');
+    SELECT * INTO r FROM webos_helpdesk.incident_review rev WHERE rev.incident=c.id;
+    SELECT * INTO released FROM webos_helpdesk.incident_release rel WHERE rel.incident=c.id;
+    RETURN jsonb_build_object('id',c.id,'title',c.title,'location',c.location,'statement',c.statement,
+        'site',(SELECT name FROM webos_business.scope s WHERE (s.business,s.id)=(c.business,c.scope)),
+        'role',role_name,'reportingWorker',c.reporter=who,'filedAt',c.filed_at,
+        'reporter',(SELECT username FROM webos_identity.account WHERE subject=c.reporter),
+        'statementRevision',(SELECT token FROM webos_exchange.revision_info WHERE revision=c.original),
+        'routedAt',r.assigned_at,'routingNote',CASE WHEN can_review THEN r.note END,
+        'reviewer',CASE WHEN can_review THEN (SELECT username FROM webos_identity.account WHERE subject=r.reviewer) END,
+        'supervisor',CASE WHEN can_review THEN (SELECT username FROM webos_identity.account WHERE subject=r.supervisor) END,
+        'releasedAt',released.released_at,
+        'release',CASE WHEN can_review AND released.offer IS NOT NULL THEN webos_exchange.receipt(released.offer) END,
+        'clientTitle',CASE WHEN can_review THEN released.title END,
+        'clientSummary',CASE WHEN can_review THEN released.summary END,
+        'choices',CASE WHEN role_name='supervisor' AND r.incident IS NULL THEN
+            (SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY name),'[]') FROM webos_helpdesk.incident_people(c,'review') a) END,
+        'workers',CASE WHEN role_name='reviewer' AND released.incident IS NULL THEN
+            (SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY name),'[]') FROM webos_helpdesk.incident_people(c,'work') a) END,
+        'clients',CASE WHEN role_name='reviewer' AND released.incident IS NULL THEN
+            (SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY name),'[]') FROM webos_helpdesk.incident_clients(c,who) a) END,
+        'photos',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',p.id,'followup',p.followup,'name',p.filename,
+            'type',p.mime,'sha256',p.digest,'revision',src.token,'at',p.attached_at) ORDER BY p.attached_at,p.id),'[]')
+            FROM webos_helpdesk.incident_photo p JOIN webos_exchange.revision_info src ON src.revision=p.original
+            WHERE p.incident=c.id AND (can_review OR p.followup IS NULL OR p.actor=who)),
+        'followups',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',f.id,'name',u.username,'mine',f.worker=who,
+            'instructions',f.instructions,'assignedAt',f.assigned_at,'canceledAt',f.canceled_at,'reason',f.reason,
+            'signedAt',s.signed_at,'statement',s.statement,'statementRevision',src.token) ORDER BY f.assigned_at,f.id),'[]')
+            FROM webos_helpdesk.incident_followup f JOIN webos_identity.account u ON u.subject=f.worker
+            LEFT JOIN webos_helpdesk.incident_response s ON s.followup=f.id
+            LEFT JOIN webos_exchange.revision_info src ON src.revision=s.original
+            WHERE f.incident=c.id AND (can_review OR f.worker=who)));
+END $$;
+
+REVOKE ALL ON FUNCTION webos_helpdesk.incident_actor(text),webos_helpdesk.incident_role(webos_helpdesk.incident_case,text),
+    webos_helpdesk.incident_access(uuid,text,text),webos_helpdesk.incident_require_open(uuid),
+    webos_helpdesk.incident_people(webos_helpdesk.incident_case,text),webos_helpdesk.incident_clients(webos_helpdesk.incident_case,text),
+    webos_helpdesk.incident_store_original(text,text,bytea),webos_helpdesk.incident_photo_mime(bytea,text)
+FROM PUBLIC;
+REVOKE ALL ON FUNCTION webos_helpdesk.incident_create(uuid,uuid,uuid,text,text,text),
+    webos_helpdesk.incident_photo_add(uuid,uuid,uuid,text[],text),webos_helpdesk.incident_photo_open(uuid,uuid),
+    webos_helpdesk.incident_route(uuid,uuid,text,text),webos_helpdesk.incident_assign(uuid,uuid,text,text),
+    webos_helpdesk.incident_cancel(uuid,uuid,text),webos_helpdesk.incident_respond(uuid,uuid,uuid,text),
+    webos_helpdesk.incident_release_summary(uuid,uuid,text,text,text),webos_helpdesk.incident_list(),webos_helpdesk.incident_open(uuid)
+FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION webos_helpdesk.incident_create(uuid,uuid,uuid,text,text,text),
+    webos_helpdesk.incident_photo_add(uuid,uuid,uuid,text[],text),webos_helpdesk.incident_photo_open(uuid,uuid),
+    webos_helpdesk.incident_route(uuid,uuid,text,text),webos_helpdesk.incident_assign(uuid,uuid,text,text),
+    webos_helpdesk.incident_cancel(uuid,uuid,text),webos_helpdesk.incident_respond(uuid,uuid,uuid,text),
+    webos_helpdesk.incident_release_summary(uuid,uuid,text,text,text),webos_helpdesk.incident_list(),webos_helpdesk.incident_open(uuid)
+TO :"files_role";
+
+COMMIT;
