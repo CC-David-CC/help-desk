@@ -319,8 +319,8 @@ BEGIN
     -- The client document contains only the approved fields. Internal statements,
     -- photos, routing notes and storage references never enter the delivery.
     content:=convert_to('Field,Value'||E'\r\n'||'Reference,'||c.id||E'\r\n'||'Title,'||
-        webos_property.vacant_csv_cell(btrim(title_text))||E'\r\n'||'Approved summary,'||
-        webos_property.vacant_csv_cell(summary_text)||E'\r\n','UTF8');
+        webos_helpdesk.relief_csv_field(btrim(title_text))||E'\r\n'||'Approved summary,'||
+        webos_helpdesk.relief_csv_field(summary_text)||E'\r\n','UTF8');
     summary_ref:=webos_helpdesk.incident_store_original(who,filename,content);
     SELECT token INTO STRICT edition FROM webos_exchange.revision_info WHERE revision=summary_ref;
     delivery:=webos_exchange.issue('records',target,client_id,btrim(title_text),ARRAY[filename],edition,

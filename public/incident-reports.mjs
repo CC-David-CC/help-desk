@@ -140,16 +140,17 @@ export function installIncidentReports(studio, context, signal, host) {
 
     async function addCaptured(id, task, file) {
       if (!file || file.size < 16 || file.size > maxPhotoBytes) throw Error('Choose a photo up to 8 MiB.');
-      const suffix = /.[a-z]+$/i.exec(file.name)?.[0]?.toLowerCase();
+      const suffix = /\.[a-z]+$/i.exec(file.name)?.[0]?.toLowerCase();
       if (!imageTypes.includes(suffix)) throw Error('Choose a JPEG, PNG or WebP original.');
-      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer()));
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
       current();
       const digest = Array.from(hash,byte => byte.toString(16).padStart(2,'0')).join('');
       const basename = file.name.slice(0,-suffix.length).replace(/[^a-z0-9_. -]/gi,'_').slice(0,72).trim() || 'Photo';
       const path = 'Incident ' + id.slice(0,8) + ' ' + digest.slice(0,16) + ' ' + basename + suffix;
       let receipt;
       try {
-        receipt = await context.files.write(path,file,null,{signal});
+        receipt = await context.files.write(path,bytes,null,{signal});
       } catch (failure) {
         current();
         const saved = await context.files.version(path,{signal}).catch(() => null);
