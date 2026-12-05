@@ -13,6 +13,17 @@ PROJECT_FIELDS = {
     'project-open': ('project', 'expectedRevision'),
     'project-save': ('project', 'title', 'expectedRevision', 'data'),
 }
+REPAIR_COMMANDS = {
+    'repair-list': ('repair_list', 'lane', 'after'),
+    'repair-units': ('repair_property_units', 'project', 'revision'),
+    'repair-address': ('repair_address_create', 'business', 'resident', 'project', 'revision', 'book', 'unit'),
+    'repair-file': ('repair_file', 'ticket', 'address', 'title', 'description'),
+    'repair-work-order': ('repair_work_open', 'ticket', 'revision'),
+    'repair-visit-options': ('repair_visit_options', 'ticket', 'project', 'revision'),
+    'repair-assign': ('repair_visit_assign', 'ticket', 'project', 'revision', 'branch', 'job', 'visit', 'worker', 'minutes', 'requestId'),
+    'repair-report': ('repair_visit_report', 'ticket', 'assignment', 'requestId', 'revision', 'summary'),
+    'repair-accept': ('repair_accept', 'ticket', 'revision'),
+}
 
 
 def identifier(value):
@@ -28,6 +39,46 @@ def identifier(value):
 def project_revision(project, value):
     if not isinstance(value, str) or not re.fullmatch(re.escape(project) + r'\.[1-9][0-9]{0,18}', value):
         raise Denied('Expected the accepted project revision')
+
+
+def repair_value(field, value):
+    if field in ('after', 'ticket', 'address', 'business', 'project', 'assignment', 'requestId'):
+        return None if field == 'after' and value is None else identifier(value)
+    if field in ('resident', 'worker') and isinstance(value, str) and value.startswith('user:'):
+        return 'user:' + identifier(value[5:])
+    if field == 'revision' and isinstance(value, str):
+        project_revision(identifier(value.split('.')[0]), value)
+        return value
+    if field == 'minutes' and type(value) is int and 1 <= value <= 1440:
+        return value
+    if field == 'lane' and value in ('resident', 'property', 'field'):
+        return value
+    if field in ('book', 'unit', 'branch', 'job', 'visit') and isinstance(value, str):
+        if field == 'branch' and value == '@primary' or re.fullmatch(r'[A-Za-z0-9_-]{1,128}', value):
+            return value
+    if field in ('title', 'description', 'summary') and isinstance(value, str):
+        text = value.strip()
+        if 1 <= len(text) <= (120 if field == 'title' else 4000) and not re.search(
+                r'[\x00-\x1f\x7f]' if field == 'title' else r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', text):
+            return text
+    raise Denied('Invalid repair ' + field)
+
+
+def repair_request(store, principal, request):
+    if principal.kind != 'registered':
+        raise Denied('Sign in for resident repairs')
+    command = request['operation']
+    function, *fields = REPAIR_COMMANDS[command]
+    exact(request, ('resource', 'operation', *fields))
+    args = [repair_value(field, request[field]) for field in fields]
+    slots = ','.join('%s' for _ in fields)
+    with store.tree(principal) as db:
+        result, = db.execute(f'SELECT webos_helpdesk.{function}({slots})', args).fetchone()
+    if command == 'repair-list':
+        tickets = result['tickets'] = result['tickets'][:50]
+        result['next'] = tickets[-1]['id'] if result.pop('more') else None
+        return result
+    return {'result': str(result) if isinstance(result, UUID) else result}
 
 
 def receipt(row):
@@ -73,6 +124,8 @@ def dispatch(store, principal, request):
         raise Denied('Expected a Help Desk command')
     if operation in PROJECT_FIELDS:
         return project_request(store, principal, request)
+    if operation in REPAIR_COMMANDS:
+        return repair_request(store, principal, request)
     if operation in TEAM_FIELDS or operation in TEAM_CATALOG_FIELDS:
         return dispatch_project(store, principal, request, app='help-desk', catalog_projects=True)
     raise Denied('Unknown Help Desk command')

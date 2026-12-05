@@ -1,0 +1,382 @@
+BEGIN;
+SELECT pg_advisory_xact_lock(4831,0);
+
+CREATE TABLE webos_helpdesk.repair_address (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    business uuid NOT NULL REFERENCES webos_teams.business,
+    resident text NOT NULL, relationship text GENERATED ALWAYS AS ('resident'::text) STORED,
+    affiliated_since timestamptz NOT NULL,
+    owner_subject text NOT NULL, property_project uuid NOT NULL, book text NOT NULL, unit text NOT NULL,
+    label text NOT NULL,
+    FOREIGN KEY (business,resident,relationship,affiliated_since) REFERENCES webos_business.affiliation,
+    -- An enabled address alone does not retain a private Property book after retirement.
+    -- Work and review receipts below retain the exact editions once a work order exists.
+    UNIQUE (business,resident,affiliated_since,owner_subject,property_project,book,unit)
+);
+CREATE TABLE webos_helpdesk.repair_ticket (
+    id uuid PRIMARY KEY,
+    address uuid NOT NULL REFERENCES webos_helpdesk.repair_address,
+    title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 120),
+    description text NOT NULL CHECK (char_length(description) BETWEEN 1 AND 4000),
+    filed_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE webos_helpdesk.repair_work (
+    ticket uuid PRIMARY KEY REFERENCES webos_helpdesk.repair_ticket,
+    edition bigint NOT NULL REFERENCES webos_exchange.file_revision,
+    number bigint NOT NULL CHECK (number>0)
+);
+CREATE TABLE webos_helpdesk.repair_dispatch (
+    assignment uuid PRIMARY KEY,
+    ticket uuid NOT NULL REFERENCES webos_helpdesk.repair_work,
+    request_id uuid NOT NULL UNIQUE,
+    dispatched_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    superseded_at timestamptz,
+    UNIQUE (ticket,assignment)
+);
+CREATE UNIQUE INDEX repair_current_assignment ON webos_helpdesk.repair_dispatch(ticket) WHERE superseded_at IS NULL;
+CREATE TABLE webos_helpdesk.repair_report (
+    ticket uuid PRIMARY KEY,
+    assignment uuid NOT NULL,
+    visit_edition bigint NOT NULL UNIQUE REFERENCES webos_exchange.file_revision,
+    summary text NOT NULL CHECK (char_length(summary) BETWEEN 1 AND 4000),
+    FOREIGN KEY (ticket,assignment) REFERENCES webos_helpdesk.repair_dispatch(ticket,assignment)
+);
+CREATE TABLE webos_helpdesk.repair_review (
+    ticket uuid PRIMARY KEY REFERENCES webos_helpdesk.repair_report,
+    reviewer text NOT NULL REFERENCES webos_identity.subject,
+    reviewed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    property_edition bigint REFERENCES webos_exchange.file_revision
+);
+ALTER TABLE webos_helpdesk.repair_address ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.repair_ticket ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.repair_work ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.repair_dispatch ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.repair_report ENABLE ROW LEVEL SECURITY;
+ALTER TABLE webos_helpdesk.repair_review ENABLE ROW LEVEL SECURITY;
+CREATE INDEX repair_resident ON webos_helpdesk.repair_address(resident);
+CREATE INDEX repair_property ON webos_helpdesk.repair_address(owner_subject,property_project);
+CREATE INDEX repair_address_tickets ON webos_helpdesk.repair_ticket(address,id);
+
+CREATE FUNCTION webos_helpdesk.repair_books(doc jsonb) RETURNS TABLE(book text,path text[])
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+    SELECT 'main'::text,ARRAY['collections'] WHERE doc->>'format'='property-management-backup'
+    UNION ALL SELECT b->>'id',ARRAY['books',(i-1)::text,'backup','collections']
+      FROM jsonb_array_elements(doc->'books') WITH ORDINALITY books(b,i)
+      WHERE doc->>'format'='property-management-portfolio'
+$$;
+
+CREATE FUNCTION webos_helpdesk.repair_property_units(project uuid,expected text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE doc jsonb;
+BEGIN
+    SELECT convert_from(p.body,'UTF8')::jsonb INTO STRICT doc FROM webos_property.open_project(project,expected) p;
+    RETURN coalesce((SELECT jsonb_agg(jsonb_build_object('book',b.book,'unit',u->>'id',
+        'label',concat_ws(' · ',p->>'name',u->>'name')) ORDER BY p->>'name',u->>'name',b.book,u->>'id')
+      FROM webos_helpdesk.repair_books(doc) b
+      CROSS JOIN LATERAL jsonb_array_elements(doc#>(b.path||'units'::text)) u
+      CROSS JOIN LATERAL jsonb_array_elements(doc#>(b.path||'properties'::text)) p
+      WHERE p->>'id'=u->>'propertyId'),'[]'::jsonb);
+END
+$$;
+
+CREATE FUNCTION webos_helpdesk.repair_address_create(team uuid,resident_id text,project uuid,expected text,book_key text,unit_key text)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_teams.manager(team); site text; affiliation timestamptz; address_id uuid;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    SELECT since INTO affiliation FROM webos_business.affiliation
+    WHERE (business,person,relationship)=(team,resident_id,'resident') AND until_at IS NULL FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'The resident must accept their business invitation first' USING ERRCODE='42501'; END IF;
+    SELECT u->>'label' INTO site FROM jsonb_array_elements(webos_helpdesk.repair_property_units(project,expected)) u
+    WHERE (u->>'book',u->>'unit')=(book_key,unit_key);
+    IF NOT FOUND THEN RAISE EXCEPTION 'Choose a unit from the saved project' USING ERRCODE='WF409'; END IF;
+    IF EXISTS(SELECT FROM webos_teams.project p WHERE (p.owner_subject,p.item)=(who,repair_address_create.project) AND p.business<>team) THEN
+        RAISE EXCEPTION 'Choose a project for this business' USING ERRCODE='42501'; END IF;
+    INSERT INTO webos_helpdesk.repair_address(business,resident,affiliated_since,owner_subject,property_project,book,unit,label)
+      VALUES(team,resident_id,affiliation,who,project,book_key,unit_key,site)
+      ON CONFLICT(business,resident,affiliated_since,owner_subject,property_project,book,unit)
+      DO UPDATE SET label=excluded.label RETURNING id INTO address_id;
+    RETURN address_id;
+END
+$$;
+
+CREATE FUNCTION webos_helpdesk.repair_file(ticket_id uuid,address_id uuid,subject text,issue text) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_files.actor_for('create'); prior webos_helpdesk.repair_ticket;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    IF NOT webos_files.app_available_to('help-desk',who) THEN
+        RAISE EXCEPTION 'Help Desk unavailable' USING ERRCODE='42501'; END IF;
+    IF NOT EXISTS(SELECT FROM webos_helpdesk.repair_address a WHERE (a.id,a.resident)=(address_id,who)) THEN
+        RAISE EXCEPTION 'Repair address unavailable' USING ERRCODE='42501'; END IF;
+    SELECT * INTO prior FROM webos_helpdesk.repair_ticket t WHERE t.id=ticket_id;
+    IF FOUND THEN
+        IF (prior.address,prior.title,prior.description) IS DISTINCT FROM (address_id,subject,issue) THEN
+            RAISE EXCEPTION 'Ticket reference already used' USING ERRCODE='WF409'; END IF;
+        RETURN ticket_id;
+    END IF;
+    IF NOT EXISTS(SELECT FROM webos_helpdesk.repair_address a JOIN webos_business.affiliation f
+        ON (f.business,f.person,f.relationship,f.since)=(a.business,a.resident,a.relationship,a.affiliated_since)
+        JOIN webos_files.current_app_project p ON (p.subject,p.id)=(a.owner_subject,a.property_project)
+        WHERE a.id=address_id AND f.until_at IS NULL FOR SHARE OF f) THEN
+        RAISE EXCEPTION 'Repair address unavailable' USING ERRCODE='42501'; END IF;
+    INSERT INTO webos_helpdesk.repair_ticket(id,address,title,description) VALUES(ticket_id,address_id,subject,issue);
+    RETURN ticket_id;
+END
+$$;
+
+CREATE FUNCTION webos_helpdesk.repair_list(lane text,before_id uuid) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_files.actor_for('read'); tickets jsonb; addresses jsonb:='[]'; teams jsonb:='[]'; visits jsonb:='[]';
+BEGIN
+    IF lane NOT IN ('resident','property','field') THEN RAISE EXCEPTION 'Unknown repair view' USING ERRCODE='22023'; END IF;
+    IF lane='resident' THEN
+        IF NOT webos_files.app_available_to('help-desk',who) THEN
+            RAISE EXCEPTION 'Help Desk unavailable' USING ERRCODE='42501'; END IF;
+        SELECT coalesce(jsonb_agg(jsonb_build_object('id',a.id,'label',a.label,'business',b.name) ORDER BY b.name,a.label,a.id),'[]')
+          INTO addresses FROM webos_helpdesk.repair_address a JOIN webos_business.affiliation f
+          ON (f.business,f.person,f.relationship,f.since)=(a.business,a.resident,a.relationship,a.affiliated_since)
+          JOIN webos_teams.business b ON b.id=a.business
+          JOIN webos_files.current_app_project p ON (p.subject,p.id)=(a.owner_subject,a.property_project)
+          WHERE a.resident=who AND f.until_at IS NULL;
+    ELSE
+        SELECT coalesce(jsonb_agg(jsonb_build_object('id',b.id,'name',b.name) ORDER BY b.name,b.id),'[]') INTO teams
+          FROM webos_teams.business b JOIN webos_teams.member m ON (m.business,m.subject,m.role)=(b.id,who,'manager');
+        IF lane='field' AND webos_teams.available_to(who) AND webos_files.app_available_to('field-service',who) THEN
+            visits:=webos_field_service.my_visits();
+        END IF;
+    END IF;
+    WITH assigned AS (SELECT v FROM jsonb_array_elements(visits) v), selected AS (
+        SELECT t.id,a.label,a.business,a.property_project,t.title,t.description,t.filed_at,w.number,
+          x.assignment,v.v AS visit,rr.summary,rw.reviewed_at,
+          v.v IS NOT NULL AS assigned_worker,
+          fr.item::text||'.'||fr.ordinal::text AS visit_revision,
+          wr.item::text||'.'||wr.ordinal::text AS work_revision,
+          pr.item::text||'.'||pr.ordinal::text AS review_revision,
+          va.revoked_at IS NULL AND va.expires_at>clock_timestamp() OR vr.assignment IS NOT NULL AS active_visit
+        FROM webos_helpdesk.repair_ticket t JOIN webos_helpdesk.repair_address a ON a.id=t.address
+        LEFT JOIN webos_helpdesk.repair_work w ON w.ticket=t.id
+        LEFT JOIN webos_helpdesk.repair_dispatch x ON x.ticket=t.id AND x.superseded_at IS NULL
+        LEFT JOIN webos_field_service.visit_assignment va ON va.id=x.assignment
+        LEFT JOIN webos_field_service.visit_receipt vr ON vr.assignment=x.assignment
+        LEFT JOIN assigned v ON v.v->>'assignment'=x.assignment::text
+        LEFT JOIN webos_helpdesk.repair_report rr ON rr.ticket=t.id
+        LEFT JOIN webos_helpdesk.repair_review rw ON rw.ticket=t.id
+        LEFT JOIN webos_exchange.file_revision fr ON fr.revision=rr.visit_edition
+        LEFT JOIN webos_exchange.file_revision wr ON wr.revision=w.edition
+        LEFT JOIN webos_exchange.file_revision pr ON pr.revision=rw.property_edition
+        WHERE (before_id IS NULL OR t.id>before_id) AND (
+            lane='resident' AND a.resident=who OR
+            lane='property' AND a.owner_subject=who AND EXISTS(SELECT FROM webos_teams.member m
+                WHERE (m.business,m.subject,m.role)=(a.business,who,'manager')) OR
+            lane='field' AND (v.v IS NOT NULL OR a.owner_subject=who AND w.ticket IS NOT NULL AND EXISTS(
+                SELECT FROM webos_teams.member m WHERE (m.business,m.subject,m.role)=(a.business,who,'manager'))))
+        ORDER BY t.id LIMIT 51
+    ) SELECT coalesce(jsonb_agg(jsonb_build_object(
+        'id',id,'address',label,'business',CASE WHEN lane<>'resident' THEN business END,
+        'project',CASE WHEN lane='property' THEN property_project END,
+        'title',title,'description',description,'filedAt',filed_at,'workOrder',number,
+        'status',CASE WHEN reviewed_at IS NOT NULL THEN 'Resolved' WHEN lane<>'resident' AND summary IS NOT NULL THEN 'Awaiting review'
+            WHEN active_visit THEN 'Visit assigned' WHEN number IS NOT NULL THEN 'Work order opened' ELSE 'Submitted' END,
+        'summary',CASE WHEN lane<>'resident' OR reviewed_at IS NOT NULL THEN summary END,'reviewedAt',reviewed_at,
+        'workRevision',CASE WHEN lane='property' THEN work_revision END,
+        'reviewRevision',CASE WHEN lane='property' THEN review_revision END,
+        'visitRevision',CASE WHEN lane<>'resident' THEN visit_revision END,
+        'visit',visit,'canAssign',lane='field' AND NOT assigned_worker AND number IS NOT NULL AND summary IS NULL AND active_visit IS NOT TRUE
+      ) ORDER BY id),'[]') INTO tickets FROM selected;
+    RETURN jsonb_build_object('addresses',addresses,'teams',teams,'tickets',tickets,
+        'more',jsonb_array_length(tickets)>50);
+END
+$$;
+
+CREATE FUNCTION webos_helpdesk.repair_manage(ticket_id uuid) RETURNS webos_helpdesk.repair_address
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE site webos_helpdesk.repair_address;
+BEGIN
+    SELECT a.* INTO site FROM webos_helpdesk.repair_address a JOIN webos_helpdesk.repair_ticket t ON t.address=a.id
+      WHERE t.id=ticket_id;
+    IF NOT FOUND OR site.owner_subject IS DISTINCT FROM webos_teams.manager(site.business) THEN
+        RAISE EXCEPTION 'Repair ticket unavailable' USING ERRCODE='42501'; END IF;
+    RETURN site;
+END
+$$;
+
+CREATE FUNCTION webos_helpdesk.repair_work_open(ticket_id uuid,expected text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE site webos_helpdesk.repair_address; t webos_helpdesk.repair_ticket; known webos_helpdesk.repair_work;
+    project record; doc jsonb; collections text[]; orders text[]; property text; number bigint; edition text;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    site:=webos_helpdesk.repair_manage(ticket_id);
+    SELECT * INTO known FROM webos_helpdesk.repair_work w WHERE w.ticket=ticket_id;
+    IF FOUND THEN
+        SELECT r.item::text||'.'||r.ordinal INTO STRICT edition FROM webos_exchange.file_revision r WHERE r.revision=known.edition;
+        RETURN jsonb_build_object('number',known.number,'revision',edition);
+    END IF;
+    SELECT * INTO STRICT t FROM webos_helpdesk.repair_ticket r WHERE r.id=ticket_id;
+    SELECT * INTO STRICT project FROM webos_property.open_project(site.property_project,expected);
+    doc:=convert_from(project.body,'UTF8')::jsonb;
+    SELECT b.path INTO STRICT collections FROM webos_helpdesk.repair_books(doc) b WHERE b.book=site.book;
+    SELECT u->>'propertyId' INTO property FROM jsonb_array_elements(doc#>(collections||'units'::text)) u WHERE u->>'id'=site.unit;
+    IF property IS NULL THEN RAISE EXCEPTION 'The unit has left this Property project' USING ERRCODE='WF409'; END IF;
+    orders:=collections||'workOrders'::text;
+    SELECT coalesce(max((o->>'number')::bigint),0)+1 INTO number FROM jsonb_array_elements(doc#>orders) o;
+    doc:=jsonb_set(doc,orders,coalesce(doc#>orders,'[]'::jsonb)||jsonb_build_array(jsonb_build_object(
+        'id',ticket_id,'repairTicket',ticket_id,'number',number,'title',t.title,'description',t.description,
+        'status','new','propertyId',property,'unitId',site.unit,'priority','normal','entry','call','items','[]'::jsonb)),true);
+    SELECT p.revision INTO STRICT edition FROM webos_property.save_project(site.property_project,project.title,project.revision,convert_to(doc::text,'UTF8')) p;
+    INSERT INTO webos_helpdesk.repair_work VALUES(ticket_id,
+        webos_exchange.reference(site.owner_subject,site.property_project,split_part(edition,'.',2)::bigint),number);
+    RETURN jsonb_build_object('number',number,'revision',edition);
+END
+$$;
+
+CREATE FUNCTION webos_helpdesk.repair_visit_options(ticket_id uuid,project uuid,expected text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE site webos_helpdesk.repair_address:=webos_helpdesk.repair_manage(ticket_id);
+BEGIN
+    IF NOT EXISTS (SELECT FROM webos_helpdesk.repair_work WHERE ticket=ticket_id) THEN
+        RAISE EXCEPTION 'Open the Property work order first' USING ERRCODE='WF409'; END IF;
+    RETURN webos_field_service.catalog_visit_options(site.business,project,expected)->'visits';
+END
+$$;
+
+CREATE FUNCTION webos_helpdesk.repair_visit_assign(ticket_id uuid,project uuid,expected text,branch text,job text,visit text,
+    worker text,minutes integer,request_id uuid) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE site webos_helpdesk.repair_address; prior record; assigned uuid;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    site:=webos_helpdesk.repair_manage(ticket_id);
+    IF NOT EXISTS (SELECT FROM webos_helpdesk.repair_work WHERE ticket=ticket_id) THEN
+        RAISE EXCEPTION 'Open the Property work order first' USING ERRCODE='WF409'; END IF;
+    SELECT d.assignment,d.superseded_at,a.worker,t.item,t.branch,t.job,t.visit INTO prior
+      FROM webos_helpdesk.repair_dispatch d JOIN webos_field_service.visit_assignment a ON a.id=d.assignment
+      JOIN webos_field_service.visit_target t ON t.id=a.target WHERE d.ticket=ticket_id AND d.request_id=repair_visit_assign.request_id;
+    IF FOUND THEN
+        IF (prior.worker,prior.item,prior.branch,prior.job,prior.visit) IS DISTINCT FROM (worker,project,branch,job,visit) THEN
+            RAISE EXCEPTION 'Assignment reference already used' USING ERRCODE='WF409'; END IF;
+        RETURN prior.assignment;
+    END IF;
+    SELECT d.assignment,a.worker,t.item,t.branch,t.job,t.visit,a.revoked_at,a.expires_at,r.target AS receipt INTO prior
+      FROM webos_helpdesk.repair_dispatch d JOIN webos_field_service.visit_assignment a ON a.id=d.assignment
+      JOIN webos_field_service.visit_target t ON t.id=a.target LEFT JOIN webos_field_service.visit_receipt r ON r.assignment=a.id
+      WHERE d.ticket=ticket_id AND d.superseded_at IS NULL;
+    IF FOUND THEN
+        IF prior.receipt IS NOT NULL OR (prior.revoked_at IS NULL AND prior.expires_at>clock_timestamp()) THEN
+            IF (prior.worker,prior.item,prior.branch,prior.job,prior.visit)=(worker,project,branch,job,visit) THEN RETURN prior.assignment; END IF;
+            RAISE EXCEPTION 'This work order already has a visit' USING ERRCODE='WF409';
+        END IF;
+        UPDATE webos_helpdesk.repair_dispatch SET superseded_at=clock_timestamp() WHERE assignment=prior.assignment;
+    END IF;
+    assigned:=webos_field_service.catalog_assign_visit(site.business,project,expected,branch,job,visit,worker,minutes);
+    INSERT INTO webos_helpdesk.repair_dispatch(assignment,ticket,request_id) VALUES(assigned,ticket_id,request_id);
+    RETURN assigned;
+END
+$$;
+
+CREATE FUNCTION webos_helpdesk.repair_visit_report(ticket_id uuid,assignment_id uuid,request_id uuid,expected text,summary_text text)
+RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE who text:=webos_teams.actor('replace'); team uuid; visit jsonb; accepted bigint; edition text; report webos_helpdesk.repair_report;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    SELECT a.business INTO team FROM webos_helpdesk.repair_dispatch d JOIN webos_field_service.visit_assignment a ON a.id=d.assignment
+      WHERE (d.ticket,d.assignment,a.worker)=(ticket_id,assignment_id,who) AND d.superseded_at IS NULL;
+    IF NOT FOUND THEN RAISE EXCEPTION 'This repair visit is unavailable' USING ERRCODE='42501'; END IF;
+    SELECT v INTO visit FROM jsonb_array_elements(webos_field_service.my_visits()) v WHERE v->>'assignment'=assignment_id::text;
+    IF NOT FOUND THEN RAISE EXCEPTION 'This repair visit is unavailable' USING ERRCODE='42501'; END IF;
+    SELECT * INTO report FROM webos_helpdesk.repair_report r WHERE r.ticket=ticket_id;
+    IF FOUND THEN
+        IF report.summary IS DISTINCT FROM summary_text THEN RAISE EXCEPTION 'The repair report has already been submitted' USING ERRCODE='WF409'; END IF;
+        RETURN visit->>'acceptedRevision';
+    END IF;
+    IF visit->>'acceptedRevision' IS NULL THEN
+        edition:=webos_field_service.complete_visit(team,assignment_id,request_id,expected)->>'acceptedRevision';
+    ELSE
+        edition:=visit->>'acceptedRevision';
+        IF expected IS DISTINCT FROM visit->>'revision' THEN RAISE EXCEPTION 'Refresh the assigned visit' USING ERRCODE='WF409'; END IF;
+    END IF;
+    SELECT r.accepted INTO STRICT accepted FROM webos_field_service.visit_receipt r
+      JOIN webos_exchange.file_revision fr ON fr.revision=r.accepted
+      JOIN webos_files.revision f ON (f.subject,f.id,f.ordinal)=(fr.owner_subject,fr.item,fr.ordinal)
+      WHERE r.assignment=assignment_id AND f.actor=who AND fr.item::text||'.'||fr.ordinal=edition;
+    INSERT INTO webos_helpdesk.repair_report VALUES(ticket_id,assignment_id,accepted,summary_text);
+    RETURN edition;
+END
+$$;
+
+CREATE FUNCTION webos_helpdesk.repair_accept(ticket_id uuid,expected text) RETURNS text
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE site webos_helpdesk.repair_address; project record; doc jsonb; position text[]; work jsonb;
+    work_day date; visit_actor text; edition text;
+BEGIN
+    PERFORM pg_advisory_xact_lock(4831,0);
+    site:=webos_helpdesk.repair_manage(ticket_id);
+    SELECT r.item::text||'.'||r.ordinal INTO edition FROM webos_helpdesk.repair_review s
+      JOIN webos_exchange.file_revision r ON r.revision=s.property_edition WHERE s.ticket=ticket_id;
+    IF FOUND THEN RETURN edition; END IF;
+    SELECT (r.accepted_at AT TIME ZONE 'UTC')::date,r.actor INTO work_day,visit_actor FROM webos_helpdesk.repair_report s
+      JOIN webos_exchange.file_revision fr ON fr.revision=s.visit_edition
+      JOIN webos_files.revision r ON (r.subject,r.id,r.ordinal)=(fr.owner_subject,fr.item,fr.ordinal) WHERE s.ticket=ticket_id;
+    IF work_day IS NULL OR visit_actor=site.owner_subject THEN
+        RAISE EXCEPTION 'A separate technician must submit the repair first' USING ERRCODE='WF409'; END IF;
+    SELECT * INTO STRICT project FROM webos_property.open_project(site.property_project,expected);
+    doc:=convert_from(project.body,'UTF8')::jsonb;
+    position:=webos_property.job_path(doc,site.book,ticket_id::text);
+    work:=doc#>position;
+    IF work->>'status' NOT IN ('new','assigned','in-progress','waiting') THEN
+        RAISE EXCEPTION 'The work order must be open to accept the repair' USING ERRCODE='WF409'; END IF;
+    INSERT INTO webos_helpdesk.repair_review(ticket,reviewer) VALUES(ticket_id,site.owner_subject);
+    doc:=jsonb_set(doc,position,work||jsonb_build_object('status','completed','completedOn',work_day),false);
+    SELECT p.revision INTO STRICT edition FROM webos_property.save_project(site.property_project,project.title,project.revision,convert_to(doc::text,'UTF8')) p;
+    UPDATE webos_helpdesk.repair_review SET property_edition=webos_exchange.reference(site.owner_subject,site.property_project,
+        split_part(edition,'.',2)::bigint) WHERE ticket=ticket_id;
+    RETURN edition;
+END
+$$;
+
+CREATE FUNCTION webos_helpdesk.protect_repair_work() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE doc jsonb; required record; work jsonb;
+BEGIN
+    IF NEW.codec IS DISTINCT FROM 'property-management/1-json-1' OR NOT EXISTS(
+        SELECT FROM webos_helpdesk.repair_address a JOIN webos_helpdesk.repair_ticket t ON t.address=a.id
+        JOIN webos_helpdesk.repair_work w ON w.ticket=t.id WHERE (a.owner_subject,a.property_project)=(NEW.subject,NEW.id))
+    THEN RETURN NEW; END IF;
+    doc:=webos_property.read_native(NEW.subject,NEW.id,NEW.ordinal);
+    FOR required IN SELECT a.book,a.unit,w.ticket,w.number,r.ticket IS NOT NULL AS reviewed,
+            (field.accepted_at AT TIME ZONE 'UTC')::date::text AS completed_on
+        FROM webos_helpdesk.repair_address a JOIN webos_helpdesk.repair_ticket t ON t.address=a.id
+        JOIN webos_helpdesk.repair_work w ON w.ticket=t.id LEFT JOIN webos_helpdesk.repair_review r ON r.ticket=t.id
+        LEFT JOIN webos_helpdesk.repair_report rpt ON rpt.ticket=r.ticket
+        LEFT JOIN webos_exchange.file_revision f ON f.revision=rpt.visit_edition
+        LEFT JOIN webos_files.revision field ON (field.subject,field.id,field.ordinal)=(f.owner_subject,f.item,f.ordinal)
+        WHERE (a.owner_subject,a.property_project)=(NEW.subject,NEW.id)
+    LOOP
+        work:=doc#>webos_property.job_path(doc,required.book,required.ticket::text);
+        IF (work->>'repairTicket',work->>'unitId',work->>'number') IS DISTINCT FROM
+            (required.ticket::text,required.unit,required.number::text) OR
+            (work->>'status' IN ('completed','closed')) IS DISTINCT FROM required.reviewed OR
+            nullif(work->>'completedOn','') IS DISTINCT FROM required.completed_on OR
+            (SELECT count(*) FROM webos_helpdesk.repair_books(doc) b
+              CROSS JOIN LATERAL jsonb_array_elements(doc#>(b.path||'workOrders'::text)) o
+              WHERE o->>'repairTicket'=required.ticket::text)<>1 THEN
+            RAISE EXCEPTION 'Retain the linked work order and use repair review to complete it' USING ERRCODE='WF409';
+        END IF;
+    END LOOP;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER resident_repair_work AFTER INSERT ON webos_files.revision
+    FOR EACH ROW EXECUTE FUNCTION webos_helpdesk.protect_repair_work();
+
+REVOKE ALL ON FUNCTION webos_helpdesk.repair_books(jsonb),webos_helpdesk.repair_manage(uuid),webos_helpdesk.protect_repair_work() FROM PUBLIC;
+REVOKE ALL ON FUNCTION webos_helpdesk.repair_property_units(uuid,text),webos_helpdesk.repair_address_create(uuid,text,uuid,text,text,text),
+    webos_helpdesk.repair_file(uuid,uuid,text,text),webos_helpdesk.repair_list(text,uuid),webos_helpdesk.repair_work_open(uuid,text),
+    webos_helpdesk.repair_visit_options(uuid,uuid,text),webos_helpdesk.repair_visit_assign(uuid,uuid,text,text,text,text,text,integer,uuid),
+    webos_helpdesk.repair_visit_report(uuid,uuid,uuid,text,text),webos_helpdesk.repair_accept(uuid,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION webos_helpdesk.repair_property_units(uuid,text),webos_helpdesk.repair_address_create(uuid,text,uuid,text,text,text),
+    webos_helpdesk.repair_file(uuid,uuid,text,text),webos_helpdesk.repair_list(text,uuid),webos_helpdesk.repair_work_open(uuid,text),
+    webos_helpdesk.repair_visit_options(uuid,uuid,text),webos_helpdesk.repair_visit_assign(uuid,uuid,text,text,text,text,text,integer,uuid),
+    webos_helpdesk.repair_visit_report(uuid,uuid,uuid,text,text),webos_helpdesk.repair_accept(uuid,text) TO :"files_role";
+COMMIT;
