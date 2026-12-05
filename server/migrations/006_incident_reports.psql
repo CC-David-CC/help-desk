@@ -157,7 +157,7 @@ $$;
 CREATE FUNCTION webos_helpdesk.incident_photo_add(case_id uuid,task_id uuid,target uuid,names text[],expected text) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE who text:=webos_helpdesk.incident_actor('create'); c webos_helpdesk.incident_case;
-    p webos_helpdesk.incident_photo; f record; ref bigint; photo_type text; filename_value text:=names[cardinality(names)];
+    p webos_helpdesk.incident_photo; saved_file record; ref bigint; photo_type text; filename_value text:=names[cardinality(names)];
 BEGIN
     PERFORM pg_advisory_xact_lock(4831,0);
     c:=webos_helpdesk.incident_access(case_id,who);
@@ -174,18 +174,20 @@ BEGIN
         IF EXISTS(SELECT FROM webos_helpdesk.incident_response r WHERE r.followup=task_id) THEN
             RAISE EXCEPTION 'The follow-up statement is already signed' USING ERRCODE='WF409'; END IF;
         ref:=webos_exchange.current_reference(who,names,expected);
-        SELECT r.digest,r.size INTO STRICT f FROM webos_exchange.revision_info r WHERE r.revision=ref;
-        IF f.size NOT BETWEEN 16 AND 8388608 THEN
+        SELECT r.digest,r.size INTO STRICT saved_file FROM webos_exchange.revision_info r WHERE r.revision=ref;
+        IF saved_file.size NOT BETWEEN 16 AND 8388608 THEN
             RAISE EXCEPTION 'Choose a photo up to 8 MiB' USING ERRCODE='22023'; END IF;
-        SELECT webos_helpdesk.incident_photo_mime(b.bytes,filename_value) INTO photo_type FROM webos_files.content b WHERE b.digest=f.digest;
+        SELECT webos_helpdesk.incident_photo_mime(b.bytes,filename_value) INTO photo_type
+            FROM webos_files.content b WHERE b.digest=saved_file.digest;
         IF photo_type IS NULL THEN
             RAISE EXCEPTION 'Choose a JPEG, PNG or WebP original' USING ERRCODE='22023'; END IF;
-        SELECT * INTO p FROM webos_helpdesk.incident_photo x WHERE x.incident=case_id AND x.followup IS NOT DISTINCT FROM task_id AND x.digest=f.digest;
+        SELECT * INTO p FROM webos_helpdesk.incident_photo x
+        WHERE x.incident=case_id AND x.followup IS NOT DISTINCT FROM task_id AND x.digest=saved_file.digest;
         IF NOT FOUND THEN
             IF (SELECT count(*) FROM webos_helpdesk.incident_photo x WHERE x.incident=case_id)>=24 THEN
                 RAISE EXCEPTION 'This incident already holds 24 photographs' USING ERRCODE='WF409'; END IF;
             INSERT INTO webos_helpdesk.incident_photo(id,incident,followup,actor,original,digest,filename,mime)
-                VALUES(target,c.id,task_id,who,ref,f.digest,filename_value,photo_type) RETURNING * INTO p;
+                VALUES(target,c.id,task_id,who,ref,saved_file.digest,filename_value,photo_type) RETURNING * INTO p;
         END IF;
     END IF;
     RETURN jsonb_build_object('id',p.id,'sha256',p.digest,'attachedAt',p.attached_at);
