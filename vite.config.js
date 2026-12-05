@@ -10,7 +10,7 @@ export default defineConfig({
     name:'help-desk-hosted-assets',
     generateBundle() {
       const add = name => this.emitFile({type:'asset',fileName:name,source:readFileSync(join('public',name))});
-      for (const name of ['manifest.json','favicon.ico','icon-192.png','icon-512.png','icon-512-maskable.png']) add(name);
+      for (const name of ['manifest.json','favicon.ico','icon-192.png','icon-512.png','icon-512-maskable.png','incident-reports.mjs']) add(name);
       for (const folder of ['legal']) for (const name of readdirSync(join('public',folder))) add(folder+'/'+name);
     },
   }],
