@@ -17,6 +17,8 @@ export function mount(host) {
     if (!context.valid() || controller.signal.aborted) return;
     const {installIncidentReports} = await import('./native/incident-reports.mjs');
     installIncidentReports(view,context,controller.signal,host);
+    const {installRefundCases}=await import('./refund-cases.mjs');
+    installRefundCases(view,context,controller.signal,'help-desk');
     const {installResidentRepairs} = await import('./resident-repairs.mjs');
     installResidentRepairs(view, context, controller.signal, 'resident');
     const {installEmergencyRelief} = await import('./emergency-relief.mjs');
