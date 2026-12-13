@@ -262,17 +262,19 @@ export function mount(main, { id }) {
     const subject = newSubject.trim();
     if (!newRequester) {
       toastError({ message: 'Choose a requester first.' });
+      selectPane('details');
       requesterBtn?.focus();
       return;
     }
     if (!subject) {
       toastError({ message: 'Add a subject.' });
+      selectPane('conversation');
       subjectInput?.focus();
       return;
     }
     if (!hasComment()) {
       toastError({ message: 'Add a description of the request.' });
-      editor.focus();
+      focusNote();
       return;
     }
     submitting = true;
@@ -1079,10 +1081,23 @@ export function mount(main, { id }) {
   props.id ||= uid('pane');
   context.id ||= uid('pane');
   const PANES = [['conversation', 'Conversation', convo], ['details', 'Details', props], ['customer', 'Customer', context]];
-  panes.onkeydown = (e) => tabKeys(e, PANES.map((p) => p[0]), pane, (k) => {
+  function selectPane(k) {
+    if (pane === k) return;
     pane = k;
     ws.dataset.pane = k;
-    paintPanes();
+    const [, , panel] = PANES.find(([key]) => key === k);
+    for (const tab of panes.children) {
+      const selected = tab.getAttribute('aria-controls') === panel.id;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
+  }
+  function focusNote() {
+    selectPane('conversation');
+    editor.focus();
+  }
+  panes.onkeydown = (e) => tabKeys(e, PANES.map((p) => p[0]), pane, (k) => {
+    selectPane(k);
     panes.querySelector('[aria-selected="true"]').focus();
   });
   function paintPanes() {
@@ -1090,7 +1105,7 @@ export function mount(main, { id }) {
     for (const [k, label, panel] of PANES) {
       panes.append(h('button.pane-tab', {
         type: 'button', role: 'tab', 'aria-selected': String(pane === k), 'aria-controls': panel.id, tabindex: pane === k ? '0' : '-1',
-        onclick: () => { pane = k; ws.dataset.pane = k; paintPanes(); },
+        onclick: () => selectPane(k),
       }, label));
     }
   }
@@ -1166,7 +1181,7 @@ export function mount(main, { id }) {
 
   /* ------------------------------------------------------- shortcuts */
   const unbind = bind('ticket', {
-    n: () => editor.focus(),
+    n: focusNote,
     m: () => pickMacro(macroBtn),
     a: () => { if (!isNew) { setField('assignee', me.uuid); announce('Assigned to you. Submit to save.'); } },
     'mod+enter': () => submit(),

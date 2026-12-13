@@ -302,6 +302,42 @@ describe('ticket screen', () => {
     expect([...document.activeElement.labels].map((l) => l.textContent)).toEqual(['Priority']);
   });
 
+  it('reveals and focuses Requester without losing the draft', async () => {
+    app.drafts.set('new', { subject: 'Shelf labels', html: '<p>Check page numbers</p>' });
+    await go('#/tickets/new');
+    const ws = await until(() => root.querySelector('.t-ws.is-new'));
+    ws.querySelector('.submit-main').click();
+    expect(ws.dataset.pane).toBe('details');
+    expect(ws.querySelector('.pane-tab[aria-selected="true"]').textContent).toBe('Details');
+    expect(document.activeElement).toBe(ws.querySelector('.t-props button[aria-haspopup="listbox"]'));
+    expect(ws.querySelector('.t-subject-input').value).toBe('Shelf labels');
+    expect(ws.querySelector('.editor-content').textContent).toBe('Check page numbers');
+    expect(location.hash).toBe('#/tickets/new');
+  });
+
+  it('returns to Conversation for a missing subject or description', async () => {
+    app.drafts.set('new', { requester: tickets[0].requester, subject: '  ' });
+    await go('#/tickets/new');
+    const ws = await until(() => root.querySelector('.t-ws.is-new'));
+    const subject = ws.querySelector('.t-subject-input');
+    const details = () => Array.from(ws.querySelectorAll('.pane-tab')).find((button) => button.textContent === 'Details').click();
+    details();
+    expect(ws.dataset.pane).toBe('details');
+    ws.querySelector('.submit-main').click();
+    expect(ws.dataset.pane).toBe('conversation');
+    expect(document.activeElement).toBe(subject);
+    subject.value = 'Shelf labels';
+    subject.dispatchEvent(new Event('input', { bubbles: true }));
+    details();
+    ws.querySelector('.submit-main').click();
+    expect(ws.dataset.pane).toBe('conversation');
+    expect(ws.querySelector('.pane-tab[aria-selected="true"]').textContent).toBe('Conversation');
+    expect(document.activeElement).toBe(ws.querySelector('.editor-content'));
+    expect(subject.value).toBe('Shelf labels');
+    expect(app.drafts.get('new').requester).toBe(tickets[0].requester);
+    expect(location.hash).toBe('#/tickets/new');
+  });
+
   it('starts the next new ticket empty after creating one', async () => {
     app.drafts.set('new', { html: '<p>Printer is on fire</p>', patch: {}, mode: 'public', attachments: [], subject: 'Fire', requester: tickets[0].requester });
     await go('#/tickets/new');
